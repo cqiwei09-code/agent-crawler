@@ -199,7 +199,7 @@ export class FetcherService extends Service {
 
     if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`)
 
-    const type = response.headers.get('content-type') ?? ''
+    const type = (response.headers.get('content-type') ?? '').toLowerCase()
     if (!type.includes('text/html')) throw new Error(`not HTML: ${url}`)
 
     return await response.text()
@@ -306,8 +306,9 @@ stopped
 - 传入的函数**立即执行**，用来申请资源。
 - 它返回一个 disposer（清理函数）；插件卸载时 Cordis 调用这个 disposer。
 - disposer 可以是异步的；`fiber.dispose()` 会等它完成。
-- 同一个 fiber 里的多个 disposer 按注册的逆序启动；多个异步 disposer
-  会并发执行。
+- 同一个 fiber 里不同 effect 的 disposer 按注册的逆序启动；不同 effect 的
+  异步 disposer 会并发执行；同一个 effect 通过生成器或数组返回的多个
+  disposer 会按逆序依次执行。
 - 第二个参数是可选的标签，只出现在 `ctx.fiber.getEffects()` 的诊断信息里；
   `'heartbeat timer'` 不是必需的。
 - `ctx.on(...)`、`ctx.plugin(...)` 和 Service 注册本身已经是 effect，通常
@@ -364,6 +365,8 @@ const results = await mapLimit(urls, 4, async (url) => {
   return `${url} -> ${response.status}`
 })
 console.log(results)
+
+export {}
 ```
 
 运行：
@@ -383,6 +386,8 @@ pnpm exec tsx map-limit.ts
 - `items[index]!` 末尾的 `!` 是 TypeScript 的非空断言：`index` 已由前面的
   边界检查保证有效；它不会产生运行时检查。
 - `results[index]` 保持输入顺序。
+- 末尾的 `export {}` 只是把文件标记为 ES Module，让顶层 `await` 能通过
+  TypeScript 检查；它没有实际导出。
 
 `mapLimit` 适合“已知一批 URL”的场景。持续爬虫的 URL 是边抓边发现的，
 所以下一节改用一个共享队列和 `pump()`，但核心思想相同：**同时最多只有
@@ -684,22 +689,42 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export function apply(ctx: Context, options: SchedulerOptions): void {
+  if (!options || !Array.isArray(options.seeds) || options.seeds.length === 0) {
+    throw new Error('seeds must be a non-empty array')
+  }
+
   ctx.effect(() => {
     const controller = new AbortController()
+    const interval = options.interval ?? 3000
+    let failures = 0
 
     const loop = (async () => {
       while (!controller.signal.aborted) {
         const started = Date.now()
-        const pages = await ctx.crawler.crawlBatch(options.seeds, controller.signal)
-        if (controller.signal.aborted) break
+        try {
+          const pages = await ctx.crawler.crawlBatch(options.seeds, controller.signal)
+          if (controller.signal.aborted) break
 
-        const elapsed = Date.now() - started
-        console.log(`[scheduler] round finished: ${pages.length} pages in ${elapsed}ms`)
-        const wait = Math.max(0, (options.interval ?? 3000) - elapsed)
-        await sleep(wait, controller.signal)
+          failures = 0
+          const elapsed = Date.now() - started
+          console.log(`[scheduler] round finished: ${pages.length} pages in ${elapsed}ms`)
+          await sleep(Math.max(0, interval - elapsed), controller.signal)
+        } catch (error) {
+          if (controller.signal.aborted) break
+          failures++
+          console.error(`[scheduler] round failed (${failures}/3):`, error)
+          if (failures >= 3) {
+            process.exitCode = 1
+            break
+          }
+          await sleep(interval, controller.signal)
+        }
       }
     })().catch((error: unknown) => {
-      if (!controller.signal.aborted) console.error('[scheduler]', error)
+      if (!controller.signal.aborted) {
+        console.error('[scheduler] fatal:', error)
+        process.exitCode = 1
+      }
     })
 
     return async () => {
@@ -716,6 +741,8 @@ export function apply(ctx: Context, options: SchedulerOptions): void {
   Cordis 会等 `ctx.crawler` 就绪后再调用 `apply`，所以循环里可以直接用
   `ctx.crawler`。也可以写成 `ctx.inject(['crawler'], (ctx) => { ... })`，
   它等价于 `ctx.plugin({ inject, apply })`；依赖变化时回调也会重新运行。
+- `apply` 先检查 `seeds`：配置为空或类型不对时直接让插件加载失败，比让
+  调度器每隔几秒重试一个必然失败的任务更容易发现。
 - `ctx.effect(() => { ... })` 包住整个循环。effect 的主体立即执行，返回的
   异步 disposer 在插件卸载时执行。
 - `controller` 同时传给 `crawlBatch` 和 `sleep`。卸载时 `controller.abort()`
@@ -726,6 +753,10 @@ export function apply(ctx: Context, options: SchedulerOptions): void {
 - `elapsed` 是这一轮耗时，日志会打印它；`interval` 减去它才是需要等待的
   时间。如果一轮本身耗时超过 `interval`，`Math.max(0, ...)` 会让下一轮
   立即开始，仍然不重叠。
+- `try/catch` 把 `crawlBatch` 的意外错误限制在单轮：记录错误后等待一个
+  `interval` 再继续。`failures` 记录连续失败，第三次时设置非零退出码并
+  停止，避免无限重试明显的代码错误。外层的 `.catch` 只兜底循环自身的
+  致命错误，便于进程管理器（supervisor）发现。
 - `return async () => { controller.abort(); await loop }` 是异步 disposer。
   Cordis 的 `fiber.dispose()` 会等它完成，因此进程不会在请求还没结束时
   就退出。
@@ -895,7 +926,7 @@ pnpm exec tsx main.ts
 ## 11. 换成真实站点前必须知道的事
 
 在 `main.ts` 中删掉本地服务器相关代码，保留需要的 `import`，把组合部分
-换成下面的配置；停止逻辑沿用上一节。这里省略了 `import`：
+换成下面的配置；这里省略了 `import`：
 
 ```ts
 const ctx = new Context()
@@ -913,32 +944,56 @@ await ctx.plugin(scheduler, {
 })
 ```
 
-停止时仍然调用 `ctx.fiber.dispose()`；完整的信号监听和清理逻辑见上一节。
+停止逻辑不要沿用上一节的三秒演示定时器。把上一节的整个停止块替换成：
+
+```ts
+await new Promise<void>((resolve) => {
+  process.once('SIGINT', resolve)
+  process.once('SIGTERM', resolve)
+})
+await ctx.fiber.dispose()
+```
+
+这会删除 `stop` 函数和 `setTimeout(stop, 3000)`，不会留下未定义的 `timer`。
 
 上线前至少检查这些点：
 
-- **遵守规则**：阅读目标站点的 `robots.txt`、服务条款和 API 政策；只抓
-  允许抓取的内容，不要绕过登录、验证码或反爬挑战。本仓库的 `web_fetch`
-  会把反爬挑战页识别成明确错误，而不是尝试绕过。
-- **控制并发**：4–16 是常见的起始范围；根据目标站点和自身资源调整。
-  并发不是越大越好。`concurrency` 是全局上限；抓多个站点时，还应按 host
-  分别限速。
+- **遵守规则与 robots**：阅读**并自动执行**目标站点的 `robots.txt`、服务
+  条款和 API 政策，尊重 `Crawl-delay`、`nofollow` 等规则；只抓允许的内容，
+  不要绕过登录、验证码或反爬挑战。示例本身不解析 robots.txt，也不检查
+  `rel="nofollow"`，上线前要在入队或请求前接入解析与缓存。注意本教程的
+  fetcher 只接受 HTML，抓取 `text/plain` 的 robots.txt 需要单独的文本请求
+  路径。本仓库的 `web_fetch` 只在非 2xx 响应上识别挑战页，不能保证识别
+  所有 200 挑战页。
+- **控制并发与速率**：4–16 是常见的起始范围；根据目标站点和自身资源调整。
+  并发不是越大越好。`concurrency` 只是全局在途请求上限，不等于每秒请求数；
+  即使只抓一个站点，也要按 host 限制 RPS（每秒请求数）和突发，抓多个站点
+  时再按 host 分桶。
 - **限制规模**：设置 `maxPages`、`maxQueue`、单页最大字节数、单次请求
-  超时；不要把整个互联网放进内存。
+  超时；不要把整个互联网放进内存。示例的 `FetcherService.get()` 直接调用
+  `response.text()`，没有字节上限，生产环境应改成流式读取并在超限时中止
+  （可参考本仓库 `web_fetch` 的 `readLimited`）。
 - **限制域名**：`sameOrigin` 只跟随种子 URL 所在源的链接；多个种子会形成
   多个允许的源。真实爬虫通常使用 allowlist，而不是允许所有域名。
-- **阻止内网地址**：生产环境应拒绝回环、链路本地和私有网段，并检查重定向
-  后的最终地址，避免被页面链接诱导去访问内网服务（SSRF）。本教程的本地
-  示例特意使用 `127.0.0.1`。
-- **处理重定向**：当前 `Page.url` 是请求 URL。生产环境应让 fetcher 一并
-  返回 `response.url`，用最终 URL 解析相对链接和去重。
-- **识别自己**：设置清晰、可联系的 User-Agent，不要伪装成浏览器。
+- **阻止内网地址**：在发起连接前校验目标主机和 DNS 解析结果，拒绝回环、
+  链路本地、私有网段和非 http(s) 目标，避免被页面链接诱导去访问内网服务
+  （SSRF）。只检查 `response.url` 是事后检查，不能阻止请求已经发出；优先
+  使用目标 allowlist（允许列表）。本教程的本地示例特意使用 `127.0.0.1`。
+- **处理重定向**：`sameOrigin` 只在链接入队时检查；`fetch` 默认自动跟随
+  重定向，可能跳到另一个源。生产环境应使用 `redirect: 'manual'` 逐跳校验
+  `Location`（协议、主机、DNS）后再请求，并限制跳转次数；同时让 fetcher
+  返回最终 URL，避免用请求 URL 解析相对链接和去重。
+- **识别自己**：示例里的 `CordisCrawlerTutorial/0.1` 只是占位；上线前换成
+  带联系方式的 User-Agent，不要伪装成浏览器。
 - **去重与更新**：跨轮全局去重需要持久化 `seen`，并设置 TTL。对支持的
   站点使用 `ETag` / `If-None-Match` 或 `Last-Modified`，只重新下载变化
-  的页面。Agent 的 `seen` 目前只按 URL 去重；若页面内容会变化，应结合
-  内容哈希或定期清理去重表。
-- **重试**：对 `429`、`5xx` 和网络错误做指数退避 + 抖动；不要对 `4xx`
-  盲目重试。
+  的页面。条件请求需要扩展 fetcher：发送 `If-None-Match` /
+  `If-Modified-Since`，暴露响应头，并把 `304` 当作“未修改”而不是错误。
+  Agent 的 `seen` 目前只按 URL 去重；若页面内容会变化，应结合内容哈希
+  或定期清理去重表。
+- **重试**：对 `429`、`5xx` 和网络错误做有上限的指数退避 + 抖动，并遵守
+  `Retry-After`；不要对 `4xx` 盲目重试，也不要在用户取消后继续重试。示例
+  的 fetcher 只抛出通用 `Error`，生产实现要保留状态码和响应头。
 - **内容处理**：检查 `content-type`，限制响应体大小；真实 HTML 用解析器
   处理，正则只适合教学。尊重 `noindex`、`nofollow` 等页面语义。`fetch`
   不会执行 JavaScript，依赖前端渲染的 SPA 需要浏览器引擎；本教程只处理
@@ -946,9 +1001,11 @@ await ctx.plugin(scheduler, {
 - **优雅停止**：把 `AbortController` 传给所有网络请求；在 `ctx.effect`
   的 disposer 中取消并等待收尾。不要依赖 `process.exit()` 硬停。
 - **可观测性**：记录每轮页数、错误数、队列长度、请求耗时；为 `crawl/error`
-  建立分类，而不是只打印一行日志。
-- **数据量**：不要把整页 HTML 长期留在内存；Agent 处理完就释放，或写入
-  外部存储。
+  建立分类，而不是只打印一行日志。`crawl/error` 没有默认日志，若没有监听者，
+  错误会被静默丢弃。
+- **数据量**：`pages` 数组每轮最多保留 `maxPages` 个页面，但单页大小没有
+  上限；Agent 的 `seen` 集合会跨轮增长。不要把整页 HTML 长期留在内存；
+  处理完就释放或写入外部存储，并给去重表设置 TTL 或容量上限。
 - **测试**：用本地 HTTP 服务器做确定性测试；对外网只做少量、低频的冒烟
   测试。
 
@@ -995,11 +1052,15 @@ pnpm exec tsx main.ts
 ```
 
 如果只想验证并发队列，可以把 `main.ts` 里的本地服务器换成真实种子，
-并把停止逻辑改成监听 `SIGINT`：
+并把停止逻辑改成监听 `SIGINT` / `SIGTERM`：
 
 ```ts
-process.once('SIGINT', () => void ctx.fiber.dispose())
+await new Promise<void>((resolve) => {
+  process.once('SIGINT', resolve)
+  process.once('SIGTERM', resolve)
+})
+await ctx.fiber.dispose()
 ```
 
-然后按 Ctrl-C 停止。停止时会触发调度器的异步 disposer，等待在途请求
-结束后退出。
+然后按 Ctrl-C 停止。`await` 会触发调度器的异步 disposer，并等待在途请求
+结束后退出；同时处理 `SIGTERM` 也能适配容器和进程管理器的停止信号。
