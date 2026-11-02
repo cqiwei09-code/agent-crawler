@@ -1,0 +1,8 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/agent" },
+    { "path": "./packages/tools" },
+    { "path": "./apps/cli" }
+  ]
+}
