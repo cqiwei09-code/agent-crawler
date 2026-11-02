@@ -7,6 +7,8 @@
 
 - 改动前先创建 Git commit 检查点，保证可以回退。
 - 中文表达简洁清楚。
+- 代码改动必须同步更新相关文档和配置，并检查整体一致性；不要只改局部
+  而忽视整体合理性。
 - 代码风格参考 DeepSeek Harness：Cordis 插件/服务/effect、`inject`、
   明确类型和小模块；不照搬大型 monorepo。
 - Python 统一用 `uv sync` 管理依赖，不使用 `pip install` 或手工 venv。
