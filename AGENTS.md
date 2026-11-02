@@ -1,24 +1,29 @@
-# Agent Crawler — contributor notes
+# Agent Crawler — 协作说明
 
-A small Cordis plugin workspace. Keep it small: add plugins before adding
-packages, and add abstractions only when a real second consumer exists.
+一个精简的 Cordis 插件工作区。优先新增插件，其次才新增包；只有出现真实
+复用需求时才增加抽象。
 
-## Rules
+## 工作约定
 
-- **Plugins, not frameworks.** New capabilities enter as Cordis plugins.
-  Register clean-up through `ctx.effect()`.
-- **Tools own their providers.** The agent talks only to the `ctx.tools`
-  seam; a concrete provider (Tavily, an HTTP client) stays inside the tool
-  plugin that needs it.
-- **Composition is code for now.** `apps/cli/src/index.ts` composes plugins.
-  Add a loader/config layer only when composition must vary by profile.
-- **No premature abstractions.** The only service boundaries are
-  `ctx.tools` and `ctx.agent`. Do not add session, storage, prompt manager,
-  multi-provider adapter, or loader layers until a second consumer needs them.
-- **One scope at a time.** Keep changes inside the current tools and loop;
-  ask before adding a new capability.
+- 改动前先创建 Git commit 检查点，保证可以回退。
+- 中文表达简洁清楚。
+- 代码风格参考 DeepSeek Harness：Cordis 插件/服务/effect、`inject`、
+  明确类型和小模块；不照搬大型 monorepo。
+- Python 统一用 `uv sync` 管理依赖，不使用 `pip install` 或手工 venv。
 
-## Commands
+## 规则
+
+- **插件优先，不造框架。** 新能力以 Cordis 插件接入；清理逻辑使用
+  `ctx.effect()`。
+- **工具自己管理服务商。** Agent 只依赖 `ctx.tools`；Tavily、HTTP 客户端
+  等具体实现留在对应工具插件内。
+- **组合先写在代码里。** 由 `apps/cli/src/index.ts` 组合插件；只有当组合
+  需要按配置变化时，才增加 loader/config 层。
+- **避免提前抽象。** 当前服务边界只有 `ctx.tools` 和 `ctx.agent`；不要
+  提前加入 session、storage、prompt manager、多模型适配等层。
+- **一次只做一个范围。** 改动限制在当前工具和循环内；新增能力前先确认。
+
+## 命令
 
 ```sh
 pnpm install
@@ -29,9 +34,9 @@ pnpm crawler "<topic>"
 pnpm test
 ```
 
-## Layout
+## 目录
 
-`apps/cli` composes plugins; `packages/agent` holds the agent plugin and the
-DeepSeek client; `packages/tools` holds the registry plus one tool plugin per
-file (`web-search`, `web-fetch`, `read-file`). Root `test/` holds the web_fetch
-integration test and saved HTML fixtures.
+`apps/cli` 组合插件；`packages/agent` 放 Agent 插件和 DeepSeek 客户端；
+`packages/tools` 放工具注册表和每个文件一个的工具插件（`web-search`、
+`web-fetch`、`read-file`）。根目录 `test/` 放 web_fetch 集成测试和抓取的
+HTML 样本。
