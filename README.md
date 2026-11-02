@@ -4,6 +4,11 @@
 DeepSeek 模型和 `web_search`、`web_fetch`、`read_file` 三个工具，
 围绕一个主题完成“搜索 → 抓取 → 筛选 → 整理来源”的闭环。
 
+## 文档
+
+- [Cordis 爬虫教程](docs/cordis-tutorial.md)：从第一个插件开始，逐步实现
+  有并发上限、能去重、可定时持续抓取并优雅停止的爬虫 Agent。
+
 ## 快速开始
 
 ```sh
@@ -66,6 +71,8 @@ agent-crawler/
 │           ├── web-search.ts     # web_search（Tavily）
 │           ├── web-fetch.ts      # web_fetch：HTTP + HTML 转文本
 │           └── read-file.ts      # read_file：工作区内的分段读取
+├── docs/
+│   └── cordis-tutorial.md        # Cordis 案例教程：并发与持续爬取
 ├── test/
 │   ├── web-fetch.test.ts         # web_fetch 的本地与实时测试
 │   └── baidu.html                # 实测抓取的百度 HTML
@@ -92,4 +99,6 @@ agent-crawler/
 
 - 流式输出模型增量，改善长回答的等待体验。
 - 给 `web_search` 增加其他搜索服务商，作为另一个工具插件接入。
+- 按 [Cordis 爬虫教程](docs/cordis-tutorial.md) 的队列与调度模式，把持续
+  爬取做成独立插件，再让 Agent 消费页面事件。
 - 出现真实复用需求后，再拆分 session、prompt 或 provider 边界。

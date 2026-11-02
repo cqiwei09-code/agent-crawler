@@ -40,5 +40,5 @@ pnpm test
 
 `apps/cli` 组合插件；`packages/agent` 放 Agent 插件和 DeepSeek 客户端；
 `packages/tools` 放工具注册表和每个文件一个的工具插件（`web-search`、
-`web-fetch`、`read-file`）。根目录 `test/` 放 web_fetch 集成测试和抓取的
-HTML 样本。
+`web-fetch`、`read-file`）；`docs/` 放 Cordis 案例教程。根目录 `test/` 放
+web_fetch 集成测试和抓取的 HTML 样本。
