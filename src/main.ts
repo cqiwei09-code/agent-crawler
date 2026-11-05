@@ -7,11 +7,11 @@
  */
 
 import { Context } from '@deepseek-ai/cordis'
-import { AgentService } from '@agent-crawler/agent'
-import { ToolRegistry } from '@agent-crawler/tools/registry'
-import * as readFile from '@agent-crawler/tools/read-file'
-import * as webFetch from '@agent-crawler/tools/web-fetch'
-import * as webSearch from '@agent-crawler/tools/web-search'
+import { AgentService } from './core/agent/index.ts'
+import { ToolRegistry } from './core/tools/registry.ts'
+import * as readFile from './tools/read-file.ts'
+import * as webFetch from './tools/web-fetch.ts'
+import * as webSearch from './tools/web-search.ts'
 
 /** Read a non-empty environment variable. */
 function env(name: string): string | undefined {

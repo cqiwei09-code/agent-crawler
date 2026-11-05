@@ -2,7 +2,7 @@
   "name": "agent-crawler",
   "version": "0.1.0",
   "private": true,
-  "description": "A minimal Cordis-style focused web-research crawler agent.",
+  "description": "A minimal Cordis-style agent loop for topic-driven AI industry research.",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@11.28.5",
@@ -14,14 +14,21 @@
     "typecheck": "tsc -b --pretty",
     "test": "node --test test/web-fetch.test.ts",
     "clean": "tsc -b --clean",
-    "dev": "tsc -b && node --import tsx/esm apps/cli/src/index.ts",
-    "start": "node apps/cli/lib/index.js",
-    "crawler": "node apps/cli/lib/index.js"
+    "dev": "tsc -b && node --import tsx/esm src/main.ts",
+    "start": "node lib/main.js",
+    "crawler": "node lib/main.js"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "^4.0.5"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.0.5",
     "@types/node": "^22.20.1",
     "tsx": "^4.23.13",
     "typescript": "^6.0.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
   }
 }

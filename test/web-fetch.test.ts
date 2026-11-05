@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { ToolRegistry } from '../packages/tools/src/registry.ts'
-import * as webFetch from '../packages/tools/src/web-fetch.ts'
+import { ToolRegistry } from '../src/core/tools/registry.ts'
+import * as webFetch from '../src/tools/web-fetch.ts'
 
 /** Create a minimal context with only the fetch tool loaded. */
 async function createFetchContext(): Promise<Context> {

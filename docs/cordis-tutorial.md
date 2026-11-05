@@ -6,7 +6,7 @@
 > **状态说明：本教程中的 `CrawlerService`、`FetcherService`、scheduler
 > 及相关代码都是教学示例，尚未在本仓库的项目代码中实现。** 仓库当前只有
 > `web_search`、`web_fetch`、`read_file` 三个工具和单次运行的 Agent 循环；
-> 请把教程代码放到独立练习目录中运行，不要把它当作 `packages/` 里已有的实现。
+> 请把教程代码放到独立练习目录中运行，不要把它当作 `src/core/` 里已有的实现。
 >
 > 示例基于 `@deepseek-ai/cordis` 4.0.5，需要 Node.js 24.9+（与本仓库
 > `engines` 要求一致）。完整示例已在 Node.js 24.9.0 上实际运行通过。
@@ -1018,25 +1018,26 @@ await ctx.fiber.dispose()
 
 ## 12. 和本仓库的关系
 
-本仓库的 `packages/tools/src/web-fetch.ts` 是一个单页抓取工具：它负责
+本仓库的 `src/tools/web-fetch.ts` 是一个单页抓取工具：它负责
 HTTP 请求、大小限制、HTML 转文本和错误诊断，但不维护队列，也不调度。
 
 本教程的 `FetcherService` 对应它的“发起 HTTP 请求”职责；HTML 解析在
 `CrawlerService` 里用正则简化实现，`CrawlerService` 还在此基础上增加队列、
 并发、去重和链接发现。这些 crawler 相关代码目前只存在于本教程中，仓库里
-没有对应的 `packages/crawler` 或调度器实现。如果要把持续爬取接入本仓库，可以
+没有对应的 `src/crawler` 或调度器实现。如果要把持续爬取接入本仓库，可以
 按同样的插件边界新增一个 `crawler` 服务，再让 Agent 通过事件或工具调用
 消费页面；不要把这些逻辑塞进 `web_fetch` 工具本身。
 
 本仓库里已有的 Cordis 用法可以对照阅读：
 
-- `packages/tools/src/registry.ts`：`ToolRegistry extends Service`，注册为
+- `src/core/tools/registry.ts`：`ToolRegistry extends Service`，注册为
   `ctx.tools`；
-- `packages/tools/src/web-search.ts`、`web-fetch.ts`：模块插件 +
+- `src/tools/web-search.ts`、`web-fetch.ts`：模块插件 +
   `inject: ['tools']` + `ctx.effect()` 注册工具；
-- `packages/agent/src/index.ts`：`AgentService` 用 `static inject = ['tools']`
+- `src/core/agent/index.ts`：`AgentService` 用 `static inject = ['tools']`
   依赖工具服务；
-- `apps/cli/src/index.ts`：在代码里组合插件，最后 `ctx.fiber.dispose()`。
+- `src/core/agent-loop/index.ts`：模型/工具 turn loop；
+- `src/main.ts`：在代码里组合插件，最后 `ctx.fiber.dispose()`。
 
 继续阅读：
 

@@ -1,7 +1,7 @@
 # Agent Crawler — 协作说明
 
-一个精简的 Cordis 插件工作区。优先新增插件，其次才新增包；只有出现真实
-复用需求时才增加抽象。
+一个精简的 Cordis 插件工作区。优先新增插件，其次才新增目录或包；只有出现
+真实复用需求时才增加抽象。
 
 ## 工作约定
 
@@ -29,10 +29,12 @@
   `ctx.effect()`。
 - **工具自己管理服务商。** Agent 只依赖 `ctx.tools`；Tavily、HTTP 客户端
   等具体实现留在对应工具插件内。
-- **组合先写在代码里。** 由 `apps/cli/src/index.ts` 组合插件；只有当组合
-  需要按配置变化时，才增加 loader/config 层。
+- **组合先写在代码里。** 由 `src/main.ts` 组合插件；只有当组合需要按配置
+  变化时，才增加 loader/config 层。
 - **避免提前抽象。** 当前服务边界只有 `ctx.tools` 和 `ctx.agent`；不要
   提前加入 session、storage、prompt manager、多模型适配等层。
+- **Core 只参考职责。** `src/core` 的分层参考 DeepSeek Harness，但代码是
+  项目自己写的；不要声称使用了 Harness Core，也不要复制 `@deepseek-ai/dsh-*`。
 - **一次只做一个范围。** 改动限制在当前工具和循环内；新增能力前先确认。
 
 ## 命令
@@ -48,7 +50,7 @@ pnpm test
 
 ## 目录
 
-`apps/cli` 组合插件；`packages/agent` 放 Agent 插件和 DeepSeek 客户端；
-`packages/tools` 放工具注册表和每个文件一个的工具插件（`web-search`、
-`web-fetch`、`read-file`）；`docs/` 放 Cordis 案例教程。根目录 `test/` 放
-web_fetch 集成测试和抓取的 HTML 样本。
+`src/main.ts` 组合插件；`src/core` 放 Agent、turn loop、DeepSeek 客户端、
+system prompt 和工具注册表；`src/tools` 放每个文件一个的工具插件
+（`web-search`、`web-fetch`、`read-file`）；`docs/` 放 Cordis 案例教程。
+根目录 `test/` 放 web_fetch 集成测试和抓取的 HTML 样本。
