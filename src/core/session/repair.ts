@@ -9,7 +9,7 @@
  * @module @deepseek-ai/dsh-session/repair
  */
 
-import { brandString } from '@deepseek-ai/dsh-brand'
+import { brandString } from '../support/brand.ts'
 import type { MessageId, ToolCallId, ToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { SessionSeq } from './types.ts'

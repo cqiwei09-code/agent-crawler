@@ -2,7 +2,7 @@
 // 版本：dsh-v0.2.2-rc.1；许可证：MIT
 // 按上游实现复制；本项目适配仅限 import 路径。
 
-import { brandNumber, brandString, type Branded, type BrandedNumber } from '@deepseek-ai/dsh-brand'
+import { brandNumber, brandString, type Branded, type BrandedNumber } from '../support/brand.ts'
 import type {
   AssistantMessage,
   DeveloperMessage,
