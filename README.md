@@ -35,13 +35,15 @@ CLI 会自动读取工作目录下的 `.env`。
 
 ## Core 分层
 
-`src/core` 参考 DeepSeek Harness Core 的职责划分，但代码是项目自己写的简化
-实现，**没有安装、复制或依赖任何 `@deepseek-ai/dsh-*` 包**。Cordis 是独立
-依赖；使用 Cordis 不等于使用了 Harness Core。上游路径按
-`deepseek-harness` `dsh-v0.2.2-rc.1` 的目录核对。
+`src/core` 按 DeepSeek Harness Core 的结构分阶段搭建：第一阶段参考或复制
+上游模块，复制文件保留来源标记；第二阶段按依赖图和模块文档审查、瘦身。
+**没有安装或依赖任何 `@deepseek-ai/dsh-*` 运行包**；Cordis 是独立依赖，
+使用 Cordis 不等于使用了 Harness Core。上游路径按 `deepseek-harness`
+`dsh-v0.2.2-rc.1` 的目录核对。
 
-| 本项目 | 职责 | 参考的上游路径（只参考职责） |
+| 本项目 | 职责 | 上游路径（参考/复制） |
 | --- | --- | --- |
+| `src/core/scope` | 作用域注册、事件路由与分层存储；当前为独立库 | `packages/core/scope/src/{index,store}.ts` |
 | `src/core/agent` | `AgentService` / `ctx.agent`：读取配置、校验输入、启动循环 | `packages/core/agent/src/index.ts` |
 | `src/core/agent-loop` | 非流式 turn loop：模型 → 工具 → 工具结果 → 模型 | `packages/core/agent-loop/src/agent.ts` |
 | `src/core/llm` | DeepSeek OpenAI-compatible chat completions 客户端 | `packages/llm/llm-deepseek` |
@@ -69,6 +71,10 @@ agent-crawler/
 ├── src/
 │   ├── main.ts                    # 启动入口：环境变量、插件组合、运行主题
 │   ├── core/
+│   │   ├── scope/
+│   │   │   ├── index.ts           # 作用域注册与事件路由（上游复制）
+│   │   │   ├── store.ts           # 分层存储与 effect 所有权（上游复制）
+│   │   │   └── README.md          # scope 模块说明
 │   │   ├── agent/
 │   │   │   ├── index.ts           # Agent 服务：配置与运行入口
 │   │   │   └── README.md          # agent 模块说明
@@ -129,5 +135,6 @@ pnpm test
   抓取 20 秒、搜索 30 秒。
 - `web_fetch` 只返回可读文本，不处理 PDF、图片和 JavaScript 渲染的页面。
 - `read_file` 只读 UTF-8 文本，路径限制在启动时的工作目录内。
-- 没有 session、scope、持久化、配置加载器和多模型适配层；每次运行都是新对话。
+- 没有 session、持久化、配置加载器和多模型适配层；每次运行都是新对话。
+- `scope` 已按上游复制，但尚未接入 agent 或工具注册表。
 - 没有接入 BOSS 直聘、抖音、小红书等平台来源，也没有事件采集和关系输出。

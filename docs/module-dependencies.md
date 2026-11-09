@@ -1,7 +1,8 @@
 # 模块依赖图
 
-本文只按当前代码的实际 `import` 和调用关系整理。`src/core` 参考 DeepSeek
-Harness 的职责划分，但没有使用或复制 `@deepseek-ai/dsh-*`。
+本文只按当前代码的实际 `import` 和调用关系整理。`src/core` 按 DeepSeek
+Harness 的结构分阶段搭建；第一阶段复制文件保留来源标记，但不安装
+`@deepseek-ai/dsh-*` 运行包。
 
 ## import 关系
 
@@ -17,6 +18,12 @@ src/main.ts
 └── src/tools/web-search.ts
     src/tools/web-fetch.ts
     src/tools/read-file.ts
+
+src/core/scope/index.ts
+└── @deepseek-ai/cordis
+src/core/scope/store.ts
+├── ./index.ts
+└── @deepseek-ai/cordis
 ```
 
 `src/tools/*` 不 import 任何 `src/core` 文件；它们只 import Cordis 的
@@ -47,10 +54,13 @@ src/tools/*.apply(...)
 - `core/llm` 和 `core/system-prompt` 是叶子模块，不 import 其他本项目模块。
 - `src/tools` 不 import 注册表文件，而是通过 `ctx.tools` 服务登记工具。
 - `src/main.ts` 是组合根，也是唯一 import 具体工具的地方。
-- 当前没有 `session`、`scope`、`storage` 等模块。
+- `core/scope` 已按上游复制，但目前是独立库，没有被其他模块 import，也没有
+  注册 `ctx.*` 服务。
+- 当前没有 `session`、`storage` 等模块。
 
 ## 模块说明
 
+- [core/scope](../src/core/scope/README.md)
 - [core/agent](../src/core/agent/README.md)
 - [core/agent-loop](../src/core/agent-loop/README.md)
 - [core/llm](../src/core/llm/README.md)

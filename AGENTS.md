@@ -33,8 +33,10 @@
   变化时，才增加 loader/config 层。
 - **避免提前抽象。** 当前服务边界只有 `ctx.tools` 和 `ctx.agent`；不要
   提前加入 session、storage、prompt manager、多模型适配等层。
-- **Core 只参考职责。** `src/core` 的分层参考 DeepSeek Harness，但代码是
-  项目自己写的；不要声称使用了 Harness Core，也不要复制 `@deepseek-ai/dsh-*`。
+- **Core 按确认范围参考或复制。** `src/core` 的分层参考 DeepSeek Harness；
+  按用户确认的范围可以参考或复制上游代码。复制或改编的文件必须标明上游
+  来源路径、版本（如 `dsh-v0.2.2-rc.1`）和许可证（如 MIT），并保留上游
+  来源标记；不要声称使用了完整的 Harness Core。
 - **一次只做一个范围。** 改动限制在当前工具和循环内；新增能力前先确认。
 
 ## 命令
