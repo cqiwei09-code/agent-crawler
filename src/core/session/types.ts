@@ -1,6 +1,6 @@
 // 来源：deepseek-ai/deepseek-harness packages/core/session/src/types.ts
 // 版本：dsh-v0.2.2-rc.1；许可证：MIT
-// 按上游实现复制；本项目适配仅限 import 路径。
+// 按上游实现复制；本项目适配仅限 import 路径与本地 typert 模块增强。
 
 import { brandNumber, brandString, type Branded, type BrandedNumber } from '../support/brand.ts'
 import type {
@@ -18,7 +18,6 @@ import type {
   ToolSchema,
   UserMessage,
 } from '@deepseek-ai/dsh-llm'
-import type { TypertResource } from '@deepseek-ai/dsh-typert-protocol'
 import type { JsonValue } from '../support/values.ts'
 
 /** Identifies one session in the store (and its persistence artifacts). */
@@ -560,10 +559,10 @@ export interface PluginRecord {
   readonly data: unknown
 }
 
-declare module '@deepseek-ai/dsh-typert-protocol' {
+declare module '../support/typert-protocol.ts' {
   interface TypertResourceMap {
     /** One Session; the Session Controller registers its default `sessionId` wire field. */
-    session: TypertResource<SessionId>
+    session: import('../support/typert-protocol.ts').TypertResource<SessionId>
   }
 
   interface RemoteErrorDetailsMap {

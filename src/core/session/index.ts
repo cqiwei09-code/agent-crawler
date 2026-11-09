@@ -1,6 +1,6 @@
 // 来源：deepseek-ai/deepseek-harness packages/core/session/src/index.ts
 // 版本：dsh-v0.2.2-rc.1；许可证：MIT
-// 按上游实现复制；本项目适配仅限 import 路径。
+// 按上游实现复制；本项目适配仅限 import 路径与本地 typert 模块增强。
 
 /**
  * Event-sourced session service: append-only session log, in-memory store, and
@@ -18,7 +18,6 @@ import { scopeOf, scopeTarget } from '../scope/index.ts'
 import type { Scoped } from '../scope/index.ts'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
-import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
 import type { CreateSessionOptions, EpochHeader, PluginRecord, PluginRecordMap, PluginRecordType, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
 import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
 import type { SessionSurface, SessionMessageProjection } from './surface.ts'
@@ -89,9 +88,9 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-declare module '@deepseek-ai/dsh-typert-protocol' {
+declare module '../support/typert-protocol.ts' {
   interface TypertLookupMap {
-    session: TypertLookup<Session, SessionId>
+    session: import('../support/typert-protocol.ts').TypertLookup<Session, SessionId>
   }
 }
 

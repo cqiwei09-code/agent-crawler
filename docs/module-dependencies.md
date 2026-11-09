@@ -30,12 +30,13 @@ src/core/session/index.ts
 ├── src/core/scope/index.ts
 ├── src/core/support/brand.ts
 ├── src/core/support/values.ts
+├── src/core/support/typert-protocol.ts      （类型增强）
 ├── ./types.ts, ./surface.ts, ./request-header.ts, ./tool-history.ts, ./fork.ts
-├── @deepseek-ai/dsh-llm          （缺失）
-└── @deepseek-ai/dsh-typert-protocol（缺失）
+└── @deepseek-ai/dsh-llm          （缺失）
 src/core/session/types.ts       → src/core/support/brand.ts,
-                                  src/core/support/values.ts, dsh-llm（缺失）,
-                                  dsh-typert-protocol（缺失）
+                                  src/core/support/values.ts,
+                                  src/core/support/typert-protocol.ts,
+                                  dsh-llm（缺失）
 src/core/session/repair.ts      → src/core/support/brand.ts,
                                   src/core/support/values.ts, dsh-llm（缺失）,
                                   ./types.ts
@@ -52,6 +53,8 @@ src/core/support/brand.ts
 └── 无 import（纯类型与函数）
 src/core/support/values.ts
 └── 无 import（仅用 JavaScript 内置对象）
+src/core/support/typert-protocol.ts
+└── 无 import（仅类型声明与模块增强）
 ```
 
 `src/tools/*` 不 import 任何 `src/core` 文件；它们只 import Cordis 的
@@ -93,8 +96,11 @@ src/core/session（只复制了源码，未在 main.ts 注册，也没有调用�
 - `core/support/values` 已按 session 实际依赖复制，被 `core/session` 的
   `index.ts`、`repair.ts`、`tool-history.ts`、`types.ts` import；它没有外部
   运行时依赖，也不注册 `ctx.*` 服务。
+- `core/support/typert-protocol` 已按 session 编译所需复制，被
+  `core/session` 的 `index.ts`、`types.ts` 用于类型导入和模块增强；它没有
+  运行时实现，`TypertRegistryContract` 暂时只保留 `lookups`。
 - `core/session` 已按上游复制，注册 `ctx.sessions`；但它尚未接入
-  `src/main.ts`，且仍依赖两个缺失的上游模块（llm、typert-protocol），当前
+  `src/main.ts`，且仍依赖一个缺失的上游模块 `dsh-llm`，当前
   `pnpm typecheck` 会失败。
 - 当前没有 `storage` 等模块。
 

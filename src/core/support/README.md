@@ -3,7 +3,8 @@
 ## 职责
 
 放置 Core 模块依赖、但不单独构成上游 Core 模块的本地支撑代码。当前有
-`brand` 和 `values`；它们不是 Cordis 服务，不注册 `ctx.*`，也不参与插件组合。
+`brand`、`values` 和 `typert-protocol`；它们不是 Cordis 服务，不注册
+`ctx.*`，也不参与插件组合（`typert-protocol` 只声明 `ctx.typert` 的类型）。
 
 ## 文件
 
@@ -11,6 +12,8 @@
   区分 `SessionId`、`ToolCallId`、序号和偏移量。
 - `values.ts`：会话事件需要的 JSON 值类型、不可达分支检查、JSON 快照和
   深度冻结辅助。
+- `typert-protocol.ts`：session 编译需要的 Typert lookup/resource 声明、
+  lookup 注册接口和 `ctx.typert` 类型增强；不包含运行时实现。
 
 ## 对外接口
 
@@ -20,17 +23,23 @@
 - `assertNever(value, context?)`：标记闭合联合的不可达分支。
 - `snapshotJsonValue(value)`：校验并复制可无损 JSON 的值。
 - `deepFreeze(value)`：原地深度冻结对象图，保留 `AbortSignal` 可变。
+- `TypertLookup`、`TypertResource`、`TypertLookupMap`、`TypertResourceMap`：
+  Host/wire 与资源身份的声明和可合并映射。
+- `TypertLookupRegistry`、`TypertRegistryContract`：session 使用的 lookup
+  注册接口和最小 `ctx.typert` 契约。
 
 ## 依赖状态
 
 - `brand.ts` 无 import、无外部运行时依赖；品牌只存在于类型层。
 - `values.ts` 无 import、无外部运行时依赖；仅使用 JavaScript 内置对象。
+- `typert-protocol.ts` 无 import、无运行时实现；只使用 TypeScript 类型系统。
 - `src/core/session/{index,repair,types}.ts` 已改为 import 本地
   `../support/brand.ts`。
 - `src/core/session/{index,repair,tool-history,types}.ts` 已改为 import 本地
   `../support/values.ts`。
-- 其他支撑依赖（`dsh-llm`、`dsh-typert-protocol`）尚未搭建，当前不在本目录
-  处理。
+- `src/core/session/{index,types}.ts` 的 Typert 类型导入和模块增强已指向本地
+  `../support/typert-protocol.ts`。
+- 其他支撑依赖 `dsh-llm` 尚未搭建，当前不在本目录处理。
 
 ## 上游对照
 
@@ -41,3 +50,7 @@
   `packages/util/values/src/index.ts` @ `dsh-v0.2.2-rc.1`，许可证 MIT；只复制
   session 实际使用的 `JsonValue`、`assertNever`、`snapshotJsonValue`、
   `deepFreeze` 及其私有辅助代码，未改动实现。
+- `typert-protocol.ts`：来源 `deepseek-ai/deepseek-harness`
+  `packages/typert/protocol/src/types.ts` @ `dsh-v0.2.2-rc.1`，许可证 MIT；
+  只复制 session 编译所需的类型定义，`TypertRegistryContract` 暂时只保留
+  `lookups`，后续模块需要时再补齐。
