@@ -45,7 +45,7 @@ CLI 会自动读取工作目录下的 `.env`。
 | --- | --- | --- |
 | `src/core/scope` | 作用域注册、事件路由与分层存储；当前为独立库 | `packages/core/scope/src/{index,store}.ts` |
 | `src/core/session` | `ctx.sessions`：事件溯源会话日志与派生消息历史 | `packages/core/session/src/*.ts` |
-| `src/core/support` | 本地支撑代码（当前 `brand`）；不是独立 Core 模块 | `packages/util/brand/src/index.ts` |
+| `src/core/support` | 本地支撑代码（当前 `brand`、`values`）；不是独立 Core 模块 | `packages/util/{brand,values}/src/index.ts` |
 | `src/core/agent` | `AgentService` / `ctx.agent`：读取配置、校验输入、启动循环 | `packages/core/agent/src/index.ts` |
 | `src/core/agent-loop` | 非流式 turn loop：模型 → 工具 → 工具结果 → 模型 | `packages/core/agent-loop/src/agent.ts` |
 | `src/core/llm` | DeepSeek OpenAI-compatible chat completions 客户端 | `packages/llm/llm-deepseek` |
@@ -83,6 +83,7 @@ agent-crawler/
 │   │   │   └── README.md          # session 模块说明
 │   │   ├── support/
 │   │   │   ├── brand.ts           # 品牌类型辅助（上游复制）
+│   │   │   ├── values.ts          # JSON 值与冻结辅助（上游复制）
 │   │   │   └── README.md          # support 目录说明
 │   │   ├── agent/
 │   │   │   ├── index.ts           # Agent 服务：配置与运行入口
@@ -146,7 +147,7 @@ pnpm test
 - `read_file` 只读 UTF-8 文本，路径限制在启动时的工作目录内。
 - 没有持久化、配置加载器和多模型适配层；每次运行都是新对话。
 - `scope`、`session` 已按上游复制，但尚未接入 `main.ts` / agent。
-- `session` 的 `dsh-brand` 已由本地 `src/core/support/brand.ts` 提供；
-  `dsh-llm`、`dsh-util-values`、`dsh-typert-protocol` 尚未搭建，当前
-  `pnpm typecheck` 会失败。
+- `session` 的 `dsh-brand`、`dsh-util-values` 已由本地 `src/core/support/`
+  提供；`dsh-llm`、`dsh-typert-protocol` 尚未搭建，当前 `pnpm typecheck`
+  会失败。
 - 没有接入 BOSS 直聘、抖音、小红书等平台来源，也没有事件采集和关系输出。

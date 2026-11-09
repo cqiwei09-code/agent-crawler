@@ -13,7 +13,7 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import { isAbsolute } from 'node:path'
 import { brandString } from '../support/brand.ts'
-import { assertNever, deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
+import { assertNever, deepFreeze, snapshotJsonValue } from '../support/values.ts'
 import { scopeOf, scopeTarget } from '../scope/index.ts'
 import type { Scoped } from '../scope/index.ts'
 import type { Message } from '@deepseek-ai/dsh-llm'
