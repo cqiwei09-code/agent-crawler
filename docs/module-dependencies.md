@@ -49,6 +49,14 @@ src/core/session/fork.ts        → ./repair.ts, ./types.ts
 src/core/session/preparation.ts → ./index.ts
 src/core/session/seq-ranges.ts  → ./types.ts
 
+src/core/session-projection/index.ts
+├── @deepseek-ai/cordis
+├── zod
+├── src/core/session/index.ts
+└── ./types.ts
+src/core/session-projection/types.ts
+└── 无 import（仅类型）
+
 src/core/support/brand.ts
 └── 无 import（纯类型与函数）
 src/core/support/values.ts
@@ -99,6 +107,7 @@ src/tools/*.apply(...)
 
 当前未接入：
 src/core/session（已复制源码并完成编译依赖本地化，未在 main.ts 注册，也没有调用方）
+src/core/session-projection（未在 main.ts 注册，也没有 projection 定义或调用方）
 ```
 
 ## 结论
@@ -128,12 +137,16 @@ src/core/session（已复制源码并完成编译依赖本地化，未在 main.t
 - `core/session` 已按上游复制，注册 `ctx.sessions`；编译依赖已全部本地化，
   `pnpm typecheck` 通过。它尚未接入 `src/main.ts`，且运行时仍需要提供
   `ctx.typert` 服务的插件。
+- `core/session-projection` 已按上游复制，声明 `ctx.sessionProjections`；
+  它依赖 `core/session` 和 `zod`，尚未接入 `src/main.ts`，也没有 projection
+  定义或调用方。
 - 当前没有 `storage` 等模块。
 
 ## 模块说明
 
 - [core/scope](../src/core/scope/README.md)
 - [core/session](../src/core/session/README.md)
+- [core/session-projection](../src/core/session-projection/README.md)
 - [core/support](../src/core/support/README.md)
 - [core/agent](../src/core/agent/README.md)
 - [core/agent-loop](../src/core/agent-loop/README.md)

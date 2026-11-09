@@ -45,6 +45,7 @@ CLI 会自动读取工作目录下的 `.env`。
 | --- | --- | --- |
 | `src/core/scope` | 作用域注册、事件路由与分层存储；当前为独立库 | `packages/core/scope/src/{index,store}.ts` |
 | `src/core/session` | `ctx.sessions`：事件溯源会话日志与派生消息历史 | `packages/core/session/src/*.ts` |
+| `src/core/session-projection` | `ctx.sessionProjections`：日志派生状态的 projection 注册与驱动 | `packages/session/session-projection/src/{index,types}.ts` |
 | `src/core/support` | 本地支撑代码（当前 `brand`、`values`、`typert-protocol`）；不是独立 Core 模块 | `packages/util/{brand,values}/src/index.ts`、`packages/typert/protocol/src/types.ts` |
 | `src/core/agent` | `AgentService` / `ctx.agent`：读取配置、校验输入、启动循环 | `packages/core/agent/src/index.ts` |
 | `src/core/agent-loop` | 非流式 turn loop：模型 → 工具 → 工具结果 → 模型 | `packages/core/agent-loop/src/agent.ts` |
@@ -81,6 +82,10 @@ agent-crawler/
 │   │   │   ├── index.ts           # ctx.sessions：事件日志与派生历史
 │   │   │   ├── types.ts 等         # 上游 session 源码（依赖已本地化）
 │   │   │   └── README.md          # session 模块说明
+│   │   ├── session-projection/
+│   │   │   ├── index.ts           # ctx.sessionProjections：projection 注册与驱动
+│   │   │   ├── types.ts           # projection 类型表与 view 类型辅助
+│   │   │   └── README.md          # session-projection 模块说明
 │   │   ├── support/
 │   │   │   ├── brand.ts           # 品牌类型辅助（上游复制）
 │   │   │   ├── values.ts          # JSON 值与冻结辅助（上游复制）
@@ -153,7 +158,10 @@ pnpm test
 - `web_fetch` 只返回可读文本，不处理 PDF、图片和 JavaScript 渲染的页面。
 - `read_file` 只读 UTF-8 文本，路径限制在启动时的工作目录内。
 - 没有持久化、配置加载器和多模型适配层；每次运行都是新对话。
-- `scope`、`session` 已按上游复制，但尚未接入 `main.ts` / agent。
+- `scope`、`session`、`session-projection` 已按上游复制，但尚未接入
+  `main.ts` / agent。
+- `session-projection` 依赖本地 session 和 `zod` 4.4.3；尚未注册 projection
+  定义或提供调用方。
 - `session` 的 `dsh-brand`、`dsh-util-values`、`dsh-typert-protocol` 已由
   本地 `src/core/support/` 提供，`dsh-llm` 的 session 编译子集已由
   `src/core/llm/` 提供；当前 `pnpm typecheck` 通过。

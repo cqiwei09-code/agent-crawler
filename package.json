@@ -19,7 +19,8 @@
     "crawler": "node lib/main.js"
   },
   "dependencies": {
-    "@deepseek-ai/cordis": "^4.0.5"
+    "@deepseek-ai/cordis": "^4.0.5",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",
