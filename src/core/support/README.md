@@ -39,7 +39,7 @@
   `../support/values.ts`。
 - `src/core/session/{index,types}.ts` 的 Typert 类型导入和模块增强已指向本地
   `../support/typert-protocol.ts`。
-- 其他支撑依赖 `dsh-llm` 尚未搭建，当前不在本目录处理。
+- session 使用的 `dsh-llm` 协议子集已放到 `src/core/llm/`，不在本目录处理。
 
 ## 上游对照
 

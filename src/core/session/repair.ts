@@ -10,7 +10,7 @@
  */
 
 import { brandString } from '../support/brand.ts'
-import type { MessageId, ToolCallId, ToolResultMessage } from '@deepseek-ai/dsh-llm'
+import type { MessageId, ToolCallId, ToolResultMessage } from '../llm/index.ts'
 import { deepFreeze } from '../support/values.ts'
 import { SessionSeq } from './types.ts'
 import type { SessionEvent, SessionSeq as SessionSeqType } from './types.ts'

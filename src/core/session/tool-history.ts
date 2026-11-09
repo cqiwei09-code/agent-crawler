@@ -4,7 +4,7 @@
 
 /** Stateful reconstruction of historical tool definitions for request projection. */
 
-import type { ToolHistory, ToolSchema } from '@deepseek-ai/dsh-llm'
+import type { ToolHistory, ToolSchema } from '../llm/index.ts'
 import { deepFreeze } from '../support/values.ts'
 import type { SessionEvent, SessionSeq } from './types.ts'
 

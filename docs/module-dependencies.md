@@ -32,19 +32,19 @@ src/core/session/index.ts
 ├── src/core/support/values.ts
 ├── src/core/support/typert-protocol.ts      （类型增强）
 ├── ./types.ts, ./surface.ts, ./request-header.ts, ./tool-history.ts, ./fork.ts
-└── @deepseek-ai/dsh-llm          （缺失）
+└── src/core/llm/index.ts
 src/core/session/types.ts       → src/core/support/brand.ts,
                                   src/core/support/values.ts,
                                   src/core/support/typert-protocol.ts,
-                                  dsh-llm（缺失）
+                                  src/core/llm/index.ts
 src/core/session/repair.ts      → src/core/support/brand.ts,
-                                  src/core/support/values.ts, dsh-llm（缺失）,
-                                  ./types.ts
-src/core/session/request-header.ts → @deepseek-ai/dsh-llm（缺失）, ./types.ts
-src/core/session/surface.ts     → @deepseek-ai/dsh-llm（缺失）, ./types.ts,
+                                  src/core/support/values.ts,
+                                  src/core/llm/index.ts, ./types.ts
+src/core/session/request-header.ts → src/core/llm/index.ts, ./types.ts
+src/core/session/surface.ts     → src/core/llm/index.ts, ./types.ts,
                                   ./known-event-types.ts
 src/core/session/tool-history.ts → src/core/support/values.ts,
-                                  @deepseek-ai/dsh-llm（缺失）, ./types.ts
+                                  src/core/llm/index.ts, ./types.ts
 src/core/session/fork.ts        → ./repair.ts, ./types.ts
 src/core/session/preparation.ts → ./index.ts
 src/core/session/seq-ranges.ts  → ./types.ts
@@ -55,6 +55,27 @@ src/core/support/values.ts
 └── 无 import（仅用 JavaScript 内置对象）
 src/core/support/typert-protocol.ts
 └── 无 import（仅类型声明与模块增强）
+
+src/core/llm/index.ts
+├── ./assistant-stream.ts
+├── ./brand.ts
+├── ./call-config.ts
+└── ./types.ts
+src/core/llm/brand.ts
+└── src/core/support/brand.ts
+src/core/llm/message.ts
+├── ./brand.ts
+└── ./types.ts                  （类型）
+src/core/llm/types.ts
+├── ./brand.ts
+└── ./message.ts                （类型再导出）
+src/core/llm/call-config.ts
+└── ./brand.ts
+src/core/llm/assistant-stream.ts
+├── ./brand.ts
+└── ./types.ts
+src/core/llm/deepseek.ts
+└── 无本项目 import（使用全局 fetch）
 ```
 
 `src/tools/*` 不 import 任何 `src/core` 文件；它们只 import Cordis 的
@@ -77,7 +98,7 @@ src/tools/*.apply(...)
 └── ctx.tools.register(...)
 
 当前未接入：
-src/core/session（只复制了源码，未在 main.ts 注册，也没有调用方）
+src/core/session（已复制源码并完成编译依赖本地化，未在 main.ts 注册，也没有调用方）
 ```
 
 ## 结论
@@ -85,7 +106,9 @@ src/core/session（只复制了源码，未在 main.ts 注册，也没有调用�
 - `core/agent` 依赖 `core/agent-loop`；反过来不成立。
 - `core/agent-loop` 不 import `core/agent`，也不 import `core/system-prompt`；
   prompt 由调用方作为字符串传入。
-- `core/llm` 和 `core/system-prompt` 是叶子模块，不 import 其他本项目模块。
+- `core/system-prompt` 是叶子模块，不 import 其他本项目模块。
+- `core/llm/deepseek.ts` 不 import 本项目模块；`core/llm` 的协议文件依赖
+  `core/support/brand`，并被 `core/session` import。
 - `src/tools` 不 import 注册表文件，而是通过 `ctx.tools` 服务登记工具。
 - `src/main.ts` 是组合根，也是唯一 import 具体工具的地方。
 - `core/scope` 已按上游复制，目前被 `core/session` 的 `index.ts` import；
@@ -99,9 +122,12 @@ src/core/session（只复制了源码，未在 main.ts 注册，也没有调用�
 - `core/support/typert-protocol` 已按 session 编译所需复制，被
   `core/session` 的 `index.ts`、`types.ts` 用于类型导入和模块增强；它没有
   运行时实现，`TypertRegistryContract` 暂时只保留 `lookups`。
-- `core/session` 已按上游复制，注册 `ctx.sessions`；但它尚未接入
-  `src/main.ts`，且仍依赖一个缺失的上游模块 `dsh-llm`，当前
-  `pnpm typecheck` 会失败。
+- `core/llm` 已按 session 编译所需复制消息、工具、调用配置、错误和流记录
+  类型，session 通过本地 `core/llm/index.ts` 使用；`deepseek.ts` 仍是自写
+  非流式客户端，不是上游复制。
+- `core/session` 已按上游复制，注册 `ctx.sessions`；编译依赖已全部本地化，
+  `pnpm typecheck` 通过。它尚未接入 `src/main.ts`，且运行时仍需要提供
+  `ctx.typert` 服务的插件。
 - 当前没有 `storage` 等模块。
 
 ## 模块说明

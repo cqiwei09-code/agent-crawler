@@ -34,20 +34,22 @@
   `../support/brand.ts`）、项目本地 `src/core/support/values.ts`（上游
   `@deepseek-ai/dsh-util-values` 改为本地 `../support/values.ts`）、项目本地
   `src/core/support/typert-protocol.ts`（上游
-  `@deepseek-ai/dsh-typert-protocol` 改为本地类型与模块增强）。
-- **缺失，尚未解决**：
-  - `@deepseek-ai/dsh-llm`
+  `@deepseek-ai/dsh-typert-protocol` 改为本地类型与模块增强）、项目本地
+  `src/core/llm/index.ts`（上游 `@deepseek-ai/dsh-llm` 的消息、工具、调用
+  配置、错误和流记录类型改为本地协议子集）。
+- 编译依赖已全部满足；`pnpm typecheck` 通过。
 - `index.ts` 还通过 `ctx.inject(['typert'], ...)` 使用 `ctx.typert` 服务；
   除类型包外，运行时还需要提供该服务的插件。
-- 未新增 `src/core/brand`，未使用 stub；其余缺失依赖保留为上游 import，等待
-  后续模块搭建时处理。
+- 未新增 `src/core/brand`，未使用 stub。
 
 ## 上游对照
 
 - 来源：`deepseek-ai/deepseek-harness` `packages/core/session/src/*.ts`
   @ `dsh-v0.2.2-rc.1`，许可证 MIT。
 - 按上游实现复制；仅将 `@deepseek-ai/dsh-scope`、`@deepseek-ai/dsh-brand`、
-  `@deepseek-ai/dsh-util-values` 和 `@deepseek-ai/dsh-typert-protocol` 的
-  import / 模块增强适配为本地路径，其余代码未删减。
-- 当前未接入 `src/main.ts` 或 `src/core/agent`；`pnpm typecheck` 会因上述
-  缺失依赖报错。
+  `@deepseek-ai/dsh-util-values`、`@deepseek-ai/dsh-typert-protocol` 和
+  `@deepseek-ai/dsh-llm` 的 import / 模块增强适配为本地路径，其余代码未
+  删减。
+- `src/core/llm` 只复制 session 实际需要的协议子集，未接入 Provider 或流式
+  运行时。
+- 当前未接入 `src/main.ts` 或 `src/core/agent`。

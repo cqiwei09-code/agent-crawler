@@ -48,7 +48,7 @@ CLI 会自动读取工作目录下的 `.env`。
 | `src/core/support` | 本地支撑代码（当前 `brand`、`values`、`typert-protocol`）；不是独立 Core 模块 | `packages/util/{brand,values}/src/index.ts`、`packages/typert/protocol/src/types.ts` |
 | `src/core/agent` | `AgentService` / `ctx.agent`：读取配置、校验输入、启动循环 | `packages/core/agent/src/index.ts` |
 | `src/core/agent-loop` | 非流式 turn loop：模型 → 工具 → 工具结果 → 模型 | `packages/core/agent-loop/src/agent.ts` |
-| `src/core/llm` | DeepSeek OpenAI-compatible chat completions 客户端 | `packages/llm/llm-deepseek` |
+| `src/core/llm` | session 使用的消息/工具/调用配置协议类型，以及自写非流式 DeepSeek 客户端 | `packages/llm/llm/src/{brand,message,types,call-config,assistant-stream}.ts`；DeepSeek 客户端为自写 |
 | `src/core/system-prompt` | 阶段一的单个 system prompt | `packages/core/system-prompt/src/index.ts` |
 | `src/core/tools` | `ctx.tools`：工具注册、schema 和执行 | `packages/core/tools/src/index.ts` |
 | `src/tools` | 具体工具插件；服务商调用留在工具内部 | 上游具体的工具包，不在 core |
@@ -79,7 +79,7 @@ agent-crawler/
 │   │   │   └── README.md          # scope 模块说明
 │   │   ├── session/
 │   │   │   ├── index.ts           # ctx.sessions：事件日志与派生历史
-│   │   │   ├── types.ts 等         # 上游 session 源码（待补齐依赖）
+│   │   │   ├── types.ts 等         # 上游 session 源码（依赖已本地化）
 │   │   │   └── README.md          # session 模块说明
 │   │   ├── support/
 │   │   │   ├── brand.ts           # 品牌类型辅助（上游复制）
@@ -93,7 +93,13 @@ agent-crawler/
 │   │   │   ├── index.ts           # 最小模型/工具循环
 │   │   │   └── README.md          # agent-loop 模块说明
 │   │   ├── llm/
-│   │   │   ├── deepseek.ts        # 非流式 chat completions 请求
+│   │   │   ├── index.ts           # session 所需的 LLM 协议类型汇总
+│   │   │   ├── brand.ts           # LLM 品牌 ID（上游复制）
+│   │   │   ├── message.ts         # 消息角色与来源类型（上游复制）
+│   │   │   ├── types.ts           # 内容/流块/工具类型（上游复制）
+│   │   │   ├── call-config.ts     # 调用配置与比较（上游复制）
+│   │   │   ├── assistant-stream.ts# AssistantStreamRecord 类型（上游复制）
+│   │   │   ├── deepseek.ts        # 非流式 chat completions 请求（自写）
 │   │   │   └── README.md          # llm 模块说明
 │   │   ├── system-prompt/
 │   │   │   ├── index.ts           # 阶段一 system prompt
@@ -149,6 +155,8 @@ pnpm test
 - 没有持久化、配置加载器和多模型适配层；每次运行都是新对话。
 - `scope`、`session` 已按上游复制，但尚未接入 `main.ts` / agent。
 - `session` 的 `dsh-brand`、`dsh-util-values`、`dsh-typert-protocol` 已由
-  本地 `src/core/support/` 提供；`dsh-llm` 尚未搭建，当前 `pnpm typecheck`
-  会失败。
+  本地 `src/core/support/` 提供，`dsh-llm` 的 session 编译子集已由
+  `src/core/llm/` 提供；当前 `pnpm typecheck` 通过。
+- `core/llm` 的协议子集不含 image/file 块、Provider 和流式运行时；
+  `deepseek.ts` 仍是自写非流式客户端。
 - 没有接入 BOSS 直聘、抖音、小红书等平台来源，也没有事件采集和关系输出。
