@@ -53,7 +53,8 @@ pnpm test
 ## 目录
 
 `src/main.ts` 组合插件；`src/core` 放 scope、session、session-projection、
-support、Agent、turn loop、LLM 协议/客户端、system prompt 和工具注册表；
+session-persistence、support、Agent、turn loop、LLM 协议/客户端、system
+prompt 和工具注册表；
 `src/tools` 放每个文件一个的工具插件（`web-search`、`web-fetch`、
 `read-file`）；`docs/` 放 Cordis 案例教程。
 根目录 `test/` 放 web_fetch 集成测试和抓取的 HTML 样本。

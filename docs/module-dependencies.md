@@ -57,6 +57,24 @@ src/core/session-projection/index.ts
 src/core/session-projection/types.ts
 └── 无 import（仅类型）
 
+src/core/session-persistence/index.ts
+├── @deepseek-ai/cordis
+├── src/core/session/index.ts
+├── ./errors.ts
+├── ./handle.ts
+├── ./revision.ts
+└── ./storage-contract.ts
+src/core/session-persistence/handle.ts
+└── src/core/session/index.ts    （类型）
+src/core/session-persistence/errors.ts
+└── src/core/session/index.ts
+src/core/session-persistence/revision.ts
+└── src/core/support/brand.ts    （类型）
+src/core/session-persistence/storage-contract.ts
+├── src/core/session/index.ts
+├── src/core/support/values.ts
+└── ./errors.ts
+
 src/core/support/brand.ts
 └── 无 import（纯类型与函数）
 src/core/support/values.ts
@@ -108,6 +126,7 @@ src/tools/*.apply(...)
 当前未接入：
 src/core/session（已复制源码并完成编译依赖本地化，未在 main.ts 注册，也没有调用方）
 src/core/session-projection（未在 main.ts 注册，也没有 projection 定义或调用方）
+src/core/session-persistence（只有抽象接口，未在 main.ts 注册，也没有后端实现或调用方）
 ```
 
 ## 结论
@@ -140,13 +159,16 @@ src/core/session-projection（未在 main.ts 注册，也没有 projection 定�
 - `core/session-projection` 已按上游复制，声明 `ctx.sessionProjections`；
   它依赖 `core/session` 和 `zod`，尚未接入 `src/main.ts`，也没有 projection
   定义或调用方。
-- 当前没有 `storage` 等模块。
+- `core/session-persistence` 已按上游复制，声明 `ctx.sessionPersistence`；
+  它依赖本地 `core/session`、`core/support`，只有抽象接口，没有 JSONL 后端。
+- 当前没有独立 `storage` 后端模块。
 
 ## 模块说明
 
 - [core/scope](../src/core/scope/README.md)
 - [core/session](../src/core/session/README.md)
 - [core/session-projection](../src/core/session-projection/README.md)
+- [core/session-persistence](../src/core/session-persistence/README.md)
 - [core/support](../src/core/support/README.md)
 - [core/agent](../src/core/agent/README.md)
 - [core/agent-loop](../src/core/agent-loop/README.md)
