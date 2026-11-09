@@ -24,6 +24,27 @@ src/core/scope/index.ts
 src/core/scope/store.ts
 ├── ./index.ts
 └── @deepseek-ai/cordis
+
+src/core/session/index.ts
+├── @deepseek-ai/cordis
+├── src/core/scope/index.ts
+├── ./types.ts, ./surface.ts, ./request-header.ts, ./tool-history.ts, ./fork.ts
+├── @deepseek-ai/dsh-brand        （缺失）
+├── @deepseek-ai/dsh-llm          （缺失）
+├── @deepseek-ai/dsh-util-values  （缺失）
+└── @deepseek-ai/dsh-typert-protocol（缺失）
+src/core/session/types.ts       → @deepseek-ai/dsh-brand, dsh-llm,
+                                  dsh-util-values, dsh-typert-protocol（缺失）
+src/core/session/repair.ts      → @deepseek-ai/dsh-brand, dsh-llm,
+                                  dsh-util-values（缺失）, ./types.ts
+src/core/session/request-header.ts → @deepseek-ai/dsh-llm（缺失）, ./types.ts
+src/core/session/surface.ts     → @deepseek-ai/dsh-llm（缺失）, ./types.ts,
+                                  ./known-event-types.ts
+src/core/session/tool-history.ts → @deepseek-ai/dsh-llm, dsh-util-values
+                                  （缺失）, ./types.ts
+src/core/session/fork.ts        → ./repair.ts, ./types.ts
+src/core/session/preparation.ts → ./index.ts
+src/core/session/seq-ranges.ts  → ./types.ts
 ```
 
 `src/tools/*` 不 import 任何 `src/core` 文件；它们只 import Cordis 的
@@ -44,6 +65,9 @@ src/main.ts
 启动时：
 src/tools/*.apply(...)
 └── ctx.tools.register(...)
+
+当前未接入：
+src/core/session（只复制了源码，未在 main.ts 注册，也没有调用方）
 ```
 
 ## 结论
@@ -54,13 +78,17 @@ src/tools/*.apply(...)
 - `core/llm` 和 `core/system-prompt` 是叶子模块，不 import 其他本项目模块。
 - `src/tools` 不 import 注册表文件，而是通过 `ctx.tools` 服务登记工具。
 - `src/main.ts` 是组合根，也是唯一 import 具体工具的地方。
-- `core/scope` 已按上游复制，但目前是独立库，没有被其他模块 import，也没有
-  注册 `ctx.*` 服务。
-- 当前没有 `session`、`storage` 等模块。
+- `core/scope` 已按上游复制，目前被 `core/session` 的 `index.ts` import；
+  它仍不注册 `ctx.*` 服务。
+- `core/session` 已按上游复制，注册 `ctx.sessions`；但它尚未接入
+  `src/main.ts`，且依赖四个缺失的上游模块（brand、llm、util-values、
+  typert-protocol），当前 `pnpm typecheck` 会失败。
+- 当前没有 `storage` 等模块。
 
 ## 模块说明
 
 - [core/scope](../src/core/scope/README.md)
+- [core/session](../src/core/session/README.md)
 - [core/agent](../src/core/agent/README.md)
 - [core/agent-loop](../src/core/agent-loop/README.md)
 - [core/llm](../src/core/llm/README.md)
