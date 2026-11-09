@@ -61,6 +61,7 @@ agent-crawler/
 ├── README.md                      # 项目说明
 ├── package.json                   # 脚本和依赖
 ├── pnpm-lock.yaml                 # pnpm 锁文件
+├── pnpm-workspace.yaml            # pnpm 11 设置（允许 esbuild 构建脚本）
 ├── tsconfig.json                  # 单项目 TypeScript 配置
 ├── docs/
 │   ├── cordis-tutorial.md         # Cordis 案例教程：并发与持续爬取
