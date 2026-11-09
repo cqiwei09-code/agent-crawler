@@ -1,0 +1,59 @@
+# 模块依赖图
+
+本文只按当前代码的实际 `import` 和调用关系整理。`src/core` 参考 DeepSeek
+Harness 的职责划分，但没有使用或复制 `@deepseek-ai/dsh-*`。
+
+## import 关系
+
+```text
+src/main.ts
+├── src/core/agent
+│   ├── src/core/agent-loop
+│   │   ├── src/core/llm/deepseek
+│   │   └── [type] src/core/tools/registry
+│   ├── src/core/system-prompt
+│   └── [type] src/core/tools/registry
+├── src/core/tools/registry
+└── src/tools/web-search.ts
+    src/tools/web-fetch.ts
+    src/tools/read-file.ts
+```
+
+`src/tools/*` 不 import 任何 `src/core` 文件；它们只 import Cordis 的
+`Context` 和 Node 内置模块。
+
+## 运行时调用
+
+```text
+src/main.ts
+├── ctx.plugin(...) 注册 ToolRegistry、三个工具和 AgentService
+└── ctx.agent.run(topic)
+    └── src/core/agent.run(...)
+        └── src/core/agent-loop.runAgentLoop(...)
+            ├── src/core/llm/deepseek.chatCompletion(...)
+            └── ctx.tools.schemas() / execute(...)
+                └── 已注册的具体工具.execute(...)
+
+启动时：
+src/tools/*.apply(...)
+└── ctx.tools.register(...)
+```
+
+## 结论
+
+- `core/agent` 依赖 `core/agent-loop`；反过来不成立。
+- `core/agent-loop` 不 import `core/agent`，也不 import `core/system-prompt`；
+  prompt 由调用方作为字符串传入。
+- `core/llm` 和 `core/system-prompt` 是叶子模块，不 import 其他本项目模块。
+- `src/tools` 不 import 注册表文件，而是通过 `ctx.tools` 服务登记工具。
+- `src/main.ts` 是组合根，也是唯一 import 具体工具的地方。
+- 当前没有 `session`、`scope`、`storage` 等模块。
+
+## 模块说明
+
+- [core/agent](../src/core/agent/README.md)
+- [core/agent-loop](../src/core/agent-loop/README.md)
+- [core/llm](../src/core/llm/README.md)
+- [core/system-prompt](../src/core/system-prompt/README.md)
+- [core/tools](../src/core/tools/README.md)
+- [src/tools](../src/tools/README.md)

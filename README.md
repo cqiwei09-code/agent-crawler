@@ -8,6 +8,8 @@
 
 - [Cordis 爬虫教程](docs/cordis-tutorial.md)：从第一个插件开始，逐步实现
   有并发上限、能去重、可定时持续抓取并优雅停止的爬虫 Agent。
+- [模块依赖图](docs/module-dependencies.md)：各 Core 模块和工具插件的实际
+  依赖关系。
 
 ## 快速开始
 
