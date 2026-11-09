@@ -18,7 +18,6 @@ interface TavilyResult {
   title?: unknown
   url?: unknown
   content?: unknown
-  score?: unknown
 }
 
 interface TavilyResponse {

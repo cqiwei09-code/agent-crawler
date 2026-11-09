@@ -54,26 +54,45 @@ CLI 会自动读取工作目录下的 `.env`。
 
 ```text
 agent-crawler/
+├── .editorconfig                  # 编辑器基础格式约定
+├── .env.example                   # 环境变量模板（本地 .env 不纳入 Git）
+├── .gitignore                     # 生成目录、密钥和构建产物忽略规则
+├── AGENTS.md                      # 项目协作约定
+├── README.md                      # 项目说明
+├── package.json                   # 脚本和依赖
+├── pnpm-lock.yaml                 # pnpm 锁文件
+├── tsconfig.json                  # 单项目 TypeScript 配置
+├── docs/
+│   ├── cordis-tutorial.md         # Cordis 案例教程：并发与持续爬取
+│   └── module-dependencies.md     # 模块依赖图：import 与运行时调用关系
 ├── src/
 │   ├── main.ts                    # 启动入口：环境变量、插件组合、运行主题
 │   ├── core/
-│   │   ├── agent/index.ts         # Agent 服务：配置与运行入口
-│   │   ├── agent-loop/index.ts    # 最小模型/工具循环
-│   │   ├── llm/deepseek.ts        # 非流式 chat completions 请求
-│   │   ├── system-prompt/index.ts # 阶段一 system prompt
-│   │   └── tools/registry.ts      # ctx.tools：注册、schema、执行
+│   │   ├── agent/
+│   │   │   ├── index.ts           # Agent 服务：配置与运行入口
+│   │   │   └── README.md          # agent 模块说明
+│   │   ├── agent-loop/
+│   │   │   ├── index.ts           # 最小模型/工具循环
+│   │   │   └── README.md          # agent-loop 模块说明
+│   │   ├── llm/
+│   │   │   ├── deepseek.ts        # 非流式 chat completions 请求
+│   │   │   └── README.md          # llm 模块说明
+│   │   ├── system-prompt/
+│   │   │   ├── index.ts           # 阶段一 system prompt
+│   │   │   └── README.md          # system-prompt 模块说明
+│   │   └── tools/
+│   │       ├── registry.ts        # ctx.tools：注册、schema、执行
+│   │       └── README.md          # tools 模块说明
 │   └── tools/
-│       ├── web-search.ts          # web_search（Tavily）
+│       ├── read-file.ts           # read_file：工作区内的分段读取
+│       ├── README.md              # 具体工具插件说明
 │       ├── web-fetch.ts           # web_fetch：HTTP + HTML 转文本
-│       └── read-file.ts           # read_file：工作区内的分段读取
-├── docs/
-│   └── cordis-tutorial.md         # Cordis 案例教程：并发与持续爬取
+│       └── web-search.ts          # web_search（Tavily）
 ├── test/
-│   ├── web-fetch.test.ts          # web_fetch 的本地与实时测试
-│   └── baidu.html                 # 实测抓取的百度 HTML
-├── package.json
-├── pnpm-lock.yaml
-└── tsconfig.json
+│   ├── baidu.html                 # 实测抓取的百度 HTML
+│   └── web-fetch.test.ts          # web_fetch 的本地与实时测试
+├── lib/                           # tsc 生成目录（ignored）
+└── node_modules/                  # pnpm 依赖目录（ignored）
 ```
 
 - `core` 只放循环、模型客户端、提示词和工具注册表，不依赖具体服务商。

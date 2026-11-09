@@ -40,9 +40,11 @@ try {
   await ctx.plugin(webFetch)
   await ctx.plugin(readFile, { root: process.cwd() })
   const apiKey = env('DEEPSEEK_API_KEY')
+  const model = env('DEEPSEEK_MODEL')
+  const baseURL = env('DEEPSEEK_BASE_URL')
   await ctx.plugin(AgentService, {
-    model: env('DEEPSEEK_MODEL') ?? 'deepseek-flash',
-    baseURL: env('DEEPSEEK_BASE_URL') ?? 'https://api.deepseek.com',
+    ...(model ? { model } : {}),
+    ...(baseURL ? { baseURL } : {}),
     ...(apiKey ? { apiKey } : {}),
   })
 
