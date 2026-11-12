@@ -31,8 +31,9 @@
   等具体实现留在对应工具插件内。
 - **组合先写在代码里。** 由 `src/main.ts` 组合插件；只有当组合需要按配置
   变化时，才增加 loader/config 层。
-- **避免提前抽象。** 当前服务边界只有 `ctx.tools` 和 `ctx.agent`；不要
-  提前加入 session、storage、prompt manager、多模型适配等层。
+- **避免提前抽象。** 当前已接入的服务边界是 `ctx.llm`、`ctx.sessions`、
+  `ctx.systemPrompt`、`ctx.tools`、`ctx.agentLoop` 和 `ctx.agent`；不要在
+  没有确认需求时提前加入 storage、多模型路由等层。
 - **Core 按确认范围参考或复制。** `src/core` 的分层参考 DeepSeek Harness；
   按用户确认的范围可以参考或复制上游代码。复制或改编的文件必须标明上游
   来源路径、版本（如 `dsh-v0.2.2-rc.1`）和许可证（如 MIT），并保留上游
