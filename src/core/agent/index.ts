@@ -5,9 +5,9 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
-import type { RunOptions } from '../agent-loop/index.ts'
+import type { AgentConversation, RunOptions } from '../agent-loop/index.ts'
 
-export type { RunOptions } from '../agent-loop/index.ts'
+export type { AgentConversation, RunOptions } from '../agent-loop/index.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -49,7 +49,7 @@ export class AgentService extends Service {
   }
 
   /**
-   * Research one topic and return the final answer.
+   * Research one topic in a fresh session and return the final answer.
    *
    * @param topic - the user's research topic.
    * @param options - cancellation and progress hooks.
@@ -62,6 +62,18 @@ export class AgentService extends Service {
       provider: this.provider,
       model: this.model,
       ...options,
+    })
+  }
+
+  /**
+   * Open a conversation on the configured route, keeping history across asks.
+   *
+   * @returns a conversation; callers must `close()` it when done.
+   */
+  open(): AgentConversation {
+    return this.ctx.agentLoop.open({
+      provider: this.provider,
+      model: this.model,
     })
   }
 }

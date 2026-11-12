@@ -2,8 +2,9 @@
 
 一个精简的 Cordis 插件式 Agent 工作区。当前阶段打通最小 Agent Core：
 用户给出主题，DeepSeek 选择工具，工具结果回传模型，最后输出中文回答；
-每轮消息同时写入 `ctx.sessions` 的事件溯源日志并在内存中派生。持久化、
-关系溯源和报告输出尚未接入。
+每轮消息同时写入 `ctx.sessions` 的事件溯源日志并在内存中派生。也可以进入
+交互式对话，在同一个 session 里连续追问。持久化、关系溯源和报告输出尚未
+接入。
 
 ## 文档
 
@@ -18,10 +19,12 @@
 pnpm install
 cp .env.example .env     # 填入密钥
 pnpm build
-pnpm crawler "Cordis 的插件模型"
+pnpm crawler "Cordis 的插件模型"   # 单次主题
+pnpm crawler                      # 交互式对话，输入 exit 或 Ctrl+D 结束
 ```
 
-开发时用 `pnpm dev "<主题>"`（先编译，再用 tsx 直接运行源码）。
+开发时用 `pnpm dev "<主题>"`（先编译，再用 tsx 直接运行源码）；不带主题
+时 `pnpm dev` 进入交互式对话。
 
 密钥与配置：
 
@@ -72,7 +75,7 @@ agent-crawler/
 │   ├── cordis-tutorial.md         # Cordis 案例教程：并发与持续爬取
 │   └── module-dependencies.md     # 模块依赖图：import 与运行时调用关系
 ├── src/
-│   ├── main.ts                    # 启动入口：环境变量、插件组合、运行主题
+│   ├── main.ts                    # 启动入口：环境变量、插件组合、运行主题或对话
 │   ├── core/
 │   │   ├── scope/
 │   │   │   ├── index.ts           # 作用域注册与事件路由（上游复制）
@@ -134,7 +137,8 @@ pnpm test
 测试位于 `test/`，覆盖：
 
 - `test/agent-loop.test.ts`：用 mock LLM 适配器跑通“模型请求 → 工具调用 →
-  工具结果回到模型 → 最终回答”，并检查 session 派生历史；
+  工具结果回到模型 → 最终回答”，检查 session 派生历史，并验证对话模式在
+  同一 session 中保留上一轮问答；
 - `test/web-fetch.test.ts`：通过本地 HTTP 服务验证 HTML 标题与正文提取；
 - 实时访问 `https://www.baidu.com/`，验证标题和正文能被提取；
 - 实时访问 `https://www.ncat1.app/`，确认该站点的 `850` 反爬挑战页会被
@@ -144,14 +148,17 @@ pnpm test
 
 1. `src/main.ts` 创建 Cordis `Context`，加载 LLM、DeepSeek 适配器、
    system prompt、session、工具注册表、三个工具、agent-loop 和 agent。
-2. `ctx.agent.run(topic)` 把主题交给 `ctx.agentLoop`；loop 创建 session，
-   写入 system/user 消息和初始 request header。
-3. 每轮从 session 日志派生消息，调用 `ctx.llm.complete`；模型通过
-   `ctx.tools` 选择工具，工具结果作为 `tool/result` 事件写回。
+2. `ctx.agent.run(topic)` 处理单次主题；不带主题启动时，CLI 用
+   `ctx.agent.open()` 进入对话。两者都由 `ctx.agentLoop` 打开 session，
+   写入 system 消息和初始 request header。
+3. 每次提问写入 user 消息；每轮从 session 日志派生消息，调用
+   `ctx.llm.complete`；模型通过 `ctx.tools` 选择工具，工具结果作为
+   `tool/result` 事件写回，后续提问仍能看到这些历史。
 4. 模型调用 `web_search` 找候选来源，再调用 `web_fetch` 读取相关页面；
-   涉及本地资料时调用 `read_file`。最多 8 轮，之后给出带来源的中文结论。
-5. CLI 把结论写到标准输出，把工具调用进度写到标准错误；运行结束 detach
-   session，事件日志随内存释放。
+   涉及本地资料时调用 `read_file`。单次提问最多 8 轮，之后给出带来源的
+   中文结论。
+5. CLI 把结论写到标准输出，把工具调用进度写到标准错误；单次运行结束
+   detach session，对话模式在 `exit` 或 Ctrl+D 时 detach。
 
 ## 当前边界
 

@@ -38,9 +38,27 @@
   `src/core/llm/index.ts`（上游 `@deepseek-ai/dsh-llm` 的消息、工具、调用
   配置、错误和流记录类型改为本地协议子集）。
 - 编译依赖已全部满足；`pnpm typecheck` 通过。
-- `index.ts` 通过 `ctx.inject(['typert'], ...)` 注册可选的 typert lookup。
-  本项目没有 `ctx.typert` 服务，因此该回调不运行，session 其余功能正常。
+- `typert-protocol` 是编译期类型依赖，当前没有运行时接入；详见下节。
 - 未新增 `src/core/brand`，未使用 stub。
+
+## typert-protocol 关系
+
+- **类型用途**：`index.ts` 通过 `TypertLookupMap` 声明 `session` 的
+  Host/wire 为 `Session`/`SessionId`；`types.ts` 通过 `TypertResourceMap`
+  声明 `session` 资源，并在 `RemoteErrorDetailsMap` 中声明
+  `session/not-found`。`typert-protocol.ts` 的 `Context.typert` 增强为
+  `ctx.inject(['typert'], ...)` 中的 `lookups.register()` 提供类型。
+- **实际导入关系**：没有运行时 `import`。只有两处编译期引用：
+  `index.ts:91-95` 和 `types.ts:562-572` 的 `declare module` 与内联
+  `import(...)` 类型查询。
+- **当前运行时状态**：`SessionStore` 构造时调用
+  `ctx.inject(['typert'], ...)`（`index.ts:1096-1105`）。项目没有注册
+  `ctx.typert` 服务，注入 fiber 保持 PENDING，回调不执行，不注册 lookup；
+  session 的创建、事件追加和消息派生均不受影响。
+- **删除牵连**：不能只删除 `typert-protocol.ts`，否则上述模块增强会失去
+  目标模块。需同时移除 `index.ts:91-95`、`index.ts:1096-1105` 和
+  `types.ts:562-572`，并同步更新本文件、`src/core/support/README.md`、
+  根 `README.md` 与 `docs/module-dependencies.md` 中的相关说明。
 
 ## 上游对照
 
