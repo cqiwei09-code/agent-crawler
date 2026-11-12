@@ -49,7 +49,7 @@ CLI 会自动读取工作目录下的 `.env`。
 | --- | --- | --- |
 | `src/core/scope` | 作用域注册与事件路由；当前为独立库 | `packages/core/scope/src/index.ts` |
 | `src/core/session` | `ctx.sessions`：事件溯源会话日志与派生消息历史，已接入闭环 | `packages/core/session/src/*.ts` |
-| `src/core/support` | 本地支撑代码（`brand`、`values`、`typert-protocol`）；不是独立 Core 模块 | `packages/util/{brand,values}/src/index.ts`、`packages/typert/protocol/src/types.ts` |
+| `src/core/support` | 本地支撑代码（`brand`、`values`）；不是独立 Core 模块 | `packages/util/{brand,values}/src/index.ts` |
 | `src/core/agent` | `AgentService` / `ctx.agent`：保存路由并委托 `ctx.agentLoop` | `packages/core/agent/src/index.ts` |
 | `src/core/agent-loop` | `ctx.agentLoop`：非流式模型 → 工具 → 结果回写循环，并写 session 事件 | `packages/core/agent-loop/src/agent.ts` |
 | `src/core/llm` | `ctx.llm`、协议类型与消息构造；`deepseek.ts` 是自写非流式适配器插件 | `packages/llm/llm/src/{brand,message,types,call-config,assistant-stream}.ts`；适配器为自写 |
@@ -87,7 +87,6 @@ agent-crawler/
 │   │   ├── support/
 │   │   │   ├── brand.ts           # 品牌类型辅助（上游复制）
 │   │   │   ├── values.ts          # JSON 值与冻结辅助（上游复制）
-│   │   │   ├── typert-protocol.ts # Typert 类型与 Context 增强（上游复制）
 │   │   │   └── README.md          # support 目录说明
 │   │   ├── agent/
 │   │   │   ├── index.ts           # Agent 服务：配置与运行入口
@@ -168,9 +167,8 @@ pnpm test
 - `read_file` 只读 UTF-8 文本，路径限制在启动时的工作目录内。
 - 没有持久化、配置加载器和多模型路由；每次运行创建并释放一个新 session。
 - `session` 已接入闭环；持久化和 projection 能力尚未实现。
-- `session` 的 `dsh-brand`、`dsh-util-values`、`dsh-typert-protocol` 由本地
-  `src/core/support/` 提供，LLM 协议子集由 `src/core/llm/` 提供；
-  `ctx.typert` 不存在时 session 的 typert 注册回调不运行。
+- `session` 的 `dsh-brand` 和 `dsh-util-values` 由本地 `src/core/support/`
+  提供，LLM 协议子集由 `src/core/llm/` 提供。
 - `core/llm` 只有非流式 `ctx.llm` 和固定 `deepseek` 适配器；不含 image/file
   块、流式运行时、重试、路由和能力发现。
 - 没有接入 BOSS 直聘、抖音、小红书等平台来源，也没有持久化的事件采集和

@@ -1,6 +1,6 @@
 // 来源：deepseek-ai/deepseek-harness packages/core/session/src/index.ts
 // 版本：dsh-v0.2.2-rc.1；许可证：MIT
-// 按上游实现复制；本项目适配仅限 import 路径与本地 typert 模块增强。
+// 按上游实现复制；本项目适配仅限 import 路径。
 
 /**
  * Event-sourced session service: append-only session log, in-memory store, and
@@ -85,12 +85,6 @@ declare module '@deepseek-ai/cordis' {
      * @mode parallel
      */
     'session/flush'(this: Scoped<Session>, session: Session): Promise<void> | void
-  }
-}
-
-declare module '../support/typert-protocol.ts' {
-  interface TypertLookupMap {
-    session: import('../support/typert-protocol.ts').TypertLookup<Session, SessionId>
   }
 }
 
@@ -523,7 +517,6 @@ export function pluginRecordOf(event: SessionEvent): PluginRecord | undefined {
  * Plain class (not a Service) — create live instances via
  * `ctx.sessions.create()` and detached instances via {@link create}.
  * Seeding with an existing event log replays/forks a session.
- * @typert object
  */
 export class Session {
   private log: SessionEvent[] = []
@@ -1093,16 +1086,6 @@ export class SessionStore extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'sessions')
-    ctx.inject(['typert'], (typeCtx) => {
-      typeCtx.typert.lookups.register('session', {
-        parameter: 'session',
-        wire: 'sessionId',
-        resource: 'session',
-        hostTypeSymbol: '@deepseek-ai/dsh-session#Session',
-        wireTypeSymbol: '@deepseek-ai/dsh-session/types#SessionId',
-        resolve: sessionId => this.get(sessionId),
-      })
-    })
   }
 
   /**

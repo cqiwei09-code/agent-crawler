@@ -83,7 +83,7 @@ src/core/system-prompt/index.ts
 src/core/session/index.ts
 ├── @deepseek-ai/cordis
 ├── src/core/scope/index.ts
-├── src/core/support/{brand,values,typert-protocol}.ts
+├── src/core/support/{brand,values}.ts
 ├── ./types.ts, ./surface.ts, ./request-header.ts, ./tool-history.ts, ./fork.ts
 └── src/core/llm/index.ts
 
@@ -93,7 +93,6 @@ src/core/session/{types,repair,request-header,surface,tool-history}.ts
 src/core/scope/index.ts      → @deepseek-ai/cordis
 src/core/support/brand.ts    → 无 import
 src/core/support/values.ts   → 无 import
-src/core/support/typert-protocol.ts → 无 import
 ```
 
 `src/tools/*` 不 import 任何 `src/core` 文件；它们只 import Cordis 的
