@@ -1034,8 +1034,8 @@ HTTP 请求、大小限制、HTML 转文本和错误诊断，但不维护队列�
   `ctx.tools`；
 - `src/tools/web-search.ts`、`web-fetch.ts`：模块插件 +
   `inject: ['tools']` + `ctx.effect()` 注册工具；
-- `src/core/agent/index.ts`：`AgentService` 用 `static inject = ['tools']`
-  依赖工具服务；
+- `src/core/agent/index.ts`：`AgentService` 用 `static inject = ['agentLoop']`
+  依赖 agent loop 服务；
 - `src/core/agent-loop/index.ts`：模型/工具 turn loop；
 - `src/main.ts`：在代码里组合插件，最后 `ctx.fiber.dispose()`。
 

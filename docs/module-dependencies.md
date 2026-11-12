@@ -140,4 +140,5 @@ src/tools/*.apply(...)
 - `ctx.systemPrompt` 是叶子服务，不 import 其他本项目模块。
 - `src/main.ts` 是唯一组合根，也是唯一 import 具体工具和 DeepSeek 适配器
   的地方。
-- session 已进入最小闭环；projection 和持久化能力尚未实现。
+- session 已进入最小闭环；独立的 `session-projection` 模块已删除，但 session
+  内部的 message projection 支持仍保留；持久化尚未实现。

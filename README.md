@@ -12,6 +12,8 @@
   有并发上限、能去重、可定时持续抓取并优雅停止的爬虫 Agent。
 - [模块依赖图](docs/module-dependencies.md)：各 Core 模块和工具插件的实际
   依赖关系。
+- [产品需求](docs/product-requirements.md)：第一版主题驱动研究的产品行为
+  和验收边界。
 
 ## 快速开始
 
@@ -166,7 +168,9 @@ pnpm test
 - `web_fetch` 只返回可读文本，不处理 PDF、图片和 JavaScript 渲染的页面。
 - `read_file` 只读 UTF-8 文本，路径限制在启动时的工作目录内。
 - 没有持久化、配置加载器和多模型路由；每次运行创建并释放一个新 session。
-- `session` 已接入闭环；持久化和 projection 能力尚未实现。
+- `session` 已接入闭环；独立的 `session-projection` 模块已删除，但
+  `SessionStore.registerMessageProjection()` 等 session 内部 message
+  projection 支持仍保留。
 - `session` 的 `dsh-brand` 和 `dsh-util-values` 由本地 `src/core/support/`
   提供，LLM 协议子集由 `src/core/llm/` 提供。
 - `core/llm` 只有非流式 `ctx.llm` 和固定 `deepseek` 适配器；不含 image/file
