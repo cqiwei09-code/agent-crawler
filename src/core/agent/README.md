@@ -2,30 +2,42 @@
 
 ## 职责
 
-把用户主题变成一次 Agent 运行：读取模型配置、检查输入和 API Key，然后调用
-turn loop。它注册为 Cordis 服务 `ctx.agent`。
+提供用户入口 `ctx.agent`：保存 provider/model 路由，校验主题，然后把运行
+委托给 `ctx.agentLoop`。
+
+## 关键文件
+
+- `index.ts`：`AgentService`、`Config`。
 
 ## 对外接口
 
-- `AgentService`：`status()` 返回一行状态；`run(topic, options)` 返回最终回答。
-- `Config`：`model`、`baseURL`、`apiKey`。
-- `RunOptions`：`signal`、`onToolCall`、`onToolResult`，从 `agent-loop` 重新导出。
-- 扩展 `Context.agent`。
+- `ctx.agent.status()`：一行 provider/model 状态。
+- `ctx.agent.run(topic, options)`：返回最终回答；`options` 支持 `signal`、
+  `onToolCall`、`onToolResult`。
+- `Config`：`provider?`（默认 `deepseek`）、`model?`（默认
+  `deepseek-flash`）。
+- 重新导出 `RunOptions`。
 
-## 依赖的本项目模块
+## 依赖关系
 
-- import `core/agent-loop` 的 `runAgentLoop` 和 `RunOptions`。
-- import `core/system-prompt` 的 `SYSTEM_PROMPT`。
-- type-import `core/tools/registry`，运行时通过 `this.ctx.tools` 使用注册表。
-- `static inject = ['tools']`。
+```text
+src/main.ts
+└── ctx.agent.run()
+    └── ctx.agentLoop.run()
 
-## 对照 DeepSeek Harness
+core/agent
+└── [service] core/agent-loop
+```
 
-- 参考 `packages/core/agent/src/index.ts`：把 Agent 作为 Cordis 服务暴露。
-- 上游还有 `AgentRegistry`、`AgentFactory`、`AgentHandle`、inbox/session 等
-  边界；本项目没有实现这些层。
+`static inject = ['agentLoop']`；不直接 import session、llm、tools 或具体
+服务商。
 
-## 本项目的适配
+## 上游来源
 
-- 这是自写的小服务，不是上游代码。
-- 不管理多个 Agent，不保存 session；每次 `run()` 都是一次独立对话。
+参考 `deepseek-ai/deepseek-harness` `packages/core/agent/src/index.ts`
+@ `dsh-v0.2.2-rc.1`，许可证 MIT。本项目是自写小服务，不是上游代码。
+
+本项目适配：
+
+- 不实现 AgentRegistry、AgentFactory、AgentHandle、inbox 和生命周期管理。
+- 每次 `run()` 由 `agent-loop` 创建并释放一个独立 session。

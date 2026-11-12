@@ -38,8 +38,8 @@
   `src/core/llm/index.ts`（上游 `@deepseek-ai/dsh-llm` 的消息、工具、调用
   配置、错误和流记录类型改为本地协议子集）。
 - 编译依赖已全部满足；`pnpm typecheck` 通过。
-- `index.ts` 还通过 `ctx.inject(['typert'], ...)` 使用 `ctx.typert` 服务；
-  除类型包外，运行时还需要提供该服务的插件。
+- `index.ts` 通过 `ctx.inject(['typert'], ...)` 注册可选的 typert lookup。
+  本项目没有 `ctx.typert` 服务，因此该回调不运行，session 其余功能正常。
 - 未新增 `src/core/brand`，未使用 stub。
 
 ## 上游对照
@@ -50,6 +50,9 @@
   `@deepseek-ai/dsh-util-values`、`@deepseek-ai/dsh-typert-protocol` 和
   `@deepseek-ai/dsh-llm` 的 import / 模块增强适配为本地路径，其余代码未
   删减。
-- `src/core/llm` 只复制 session 实际需要的协议子集，未接入 Provider 或流式
-  运行时。
-- 当前未接入 `src/main.ts` 或 `src/core/agent`。
+- `src/core/llm` 使用 session 需要的协议子集，并由最小闭环提供非流式
+  DeepSeek 适配器。
+- 当前已在 `src/main.ts` 注册，并由 `core/agent-loop` 创建和释放每次运行
+  的 session；`session-projection` 和 `session-persistence` 仍未接入。
+- 本项目适配：会话生命周期由 loop 的 `prepare + enter + announce` 手动
+  管理，结束时 detach；没有持久化后端。

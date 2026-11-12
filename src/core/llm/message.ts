@@ -1,9 +1,13 @@
 // 来源：deepseek-ai/deepseek-harness packages/llm/llm/src/message.ts
 // 版本：dsh-v0.2.2-rc.1；许可证：MIT
-// 按 session 编译所需复制消息来源与角色类型；未复制消息构造和冻结实现。
+// 按 session 和最小闭环所需复制消息类型与不可变构造；本项目适配：
+// node:crypto 生成 id，brand/deepFreeze 使用本地 support 实现。
 
 /** Message value types, identity, and immutable construction helpers. */
 
+import { randomUUID } from 'node:crypto'
+import { brandString } from '../support/brand.ts'
+import { deepFreeze } from '../support/values.ts'
 import type { MessageId, ToolCallId } from './brand.ts'
 import type { ContentBlock } from './types.ts'
 
@@ -113,3 +117,114 @@ export interface MessageRoleMap {
 
 /** Any persisted conversation message, discriminated by its `role`. */
 export type Message = MessageRoleMap[keyof MessageRoleMap]
+
+type NewMessage = {
+  [Role in keyof MessageRoleMap]: Omit<MessageRoleMap[Role], 'id'>
+}[keyof MessageRoleMap]
+type NewDeveloperMessage = Omit<DeveloperMessage, 'id' | 'role'>
+type NewUserMessage = Omit<UserMessage, 'id' | 'role'>
+type NewAssistantMessage = Omit<AssistantMessage, 'id' | 'role' | 'source'> & {
+  readonly source: Omit<ModelMessageSource, 'kind'> & { readonly kind?: never }
+}
+
+/**
+ * Detach and deep-freeze a message whose identity already exists.
+ * @param message - complete message, including its stable identity.
+ * @returns an immutable snapshot that preserves the identity.
+ */
+export function freezeMessage<T extends Message>(message: T): T {
+  return deepFreeze(structuredClone(message))
+}
+
+/**
+ * Create one identified message and freeze it before publication.
+ * @param input - complete role, content, and source for a new message.
+ * @returns an immutable message with a fresh stable identity.
+ */
+export function createMessage<T extends NewMessage>(
+  input: T & { readonly id?: never },
+): T & Pick<Message, 'id'> {
+  return deepFreeze(structuredClone({
+    ...input,
+    id: brandString<MessageId>(randomUUID()),
+  }))
+}
+
+/**
+ * Create an identified, immutable developer message.
+ * @param input - content and producer source for the new message.
+ * @returns a detached developer message with a fresh identity.
+ */
+export function createDeveloperMessage<T extends NewDeveloperMessage>(
+  input: T & { readonly id?: never; readonly role?: never },
+): T & Pick<DeveloperMessage, 'id' | 'role'> {
+  return createMessage({ ...input, role: 'developer' })
+}
+
+/**
+ * Create one identified user-role message and freeze it before publication.
+ * @param input - complete content and source for a new user message.
+ * @returns an immutable user message with a fresh stable identity.
+ */
+export function createUserMessage<T extends NewUserMessage>(
+  input: T & { readonly id?: never; readonly role?: never },
+): T & Pick<UserMessage, 'id' | 'role'> {
+  return createMessage({
+    ...input,
+    role: 'user',
+  })
+}
+
+/**
+ * Create one identified model-produced assistant message and freeze it before publication.
+ * @param input - complete content plus the provider, model, and optional replay state for a new assistant message.
+ * @returns an immutable assistant message with fixed role/source tags and a fresh stable identity.
+ */
+export function createAssistantMessage(
+  input: NewAssistantMessage & { readonly id?: never; readonly role?: never },
+): AssistantMessage {
+  return createMessage({
+    role: 'assistant',
+    content: input.content,
+    source: {
+      kind: 'model',
+      ...input.source,
+    },
+  })
+}
+
+/**
+ * Create and freeze one identified system-role message holding a rendered
+ * system prompt.
+ * @param text - the complete rendered prompt; `''` records "no system prompt".
+ * @returns an immutable system message with a fresh stable identity.
+ */
+export function createSystemMessage(text: string): SystemMessage {
+  return createMessage({
+    role: 'system',
+    content: text.length === 0 ? [] : [{ type: 'text', text }],
+    source: { kind: 'system-prompt' },
+  })
+}
+
+/** Input whose acceptance creates one tool-result message. */
+export interface ToolResultMessageInput {
+  readonly callId: ToolCallId
+  readonly content: readonly ContentBlock[]
+  readonly isError: boolean
+}
+
+/**
+ * Create and freeze one identified tool-result message.
+ * @param input - call identity, raw result blocks, and outcome.
+ * @returns an immutable tool-role message that answers the tool call.
+ */
+export function createToolResultMessage(input: ToolResultMessageInput): ToolResultMessage {
+  return createMessage({
+    role: 'tool',
+    source: { kind: 'tool', callId: input.callId },
+    toolCallId: input.callId,
+    content: input.content,
+    isError: input.isError,
+  })
+}

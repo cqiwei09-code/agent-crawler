@@ -1,8 +1,9 @@
 # Agent Crawler
 
-一个精简的 Cordis 插件式 Agent 工作区。当前阶段只保留最小 Agent Loop：
-用户给出主题，DeepSeek 选择工具，工具结果回传模型，最后输出中文回答。
-事件采集、关系溯源和报告输出尚未接入。
+一个精简的 Cordis 插件式 Agent 工作区。当前阶段打通最小 Agent Core：
+用户给出主题，DeepSeek 选择工具，工具结果回传模型，最后输出中文回答；
+每轮消息同时写入 `ctx.sessions` 的事件溯源日志并在内存中派生。持久化、
+关系溯源和报告输出尚未接入。
 
 ## 文档
 
@@ -44,15 +45,15 @@ CLI 会自动读取工作目录下的 `.env`。
 | 本项目 | 职责 | 上游路径（参考/复制） |
 | --- | --- | --- |
 | `src/core/scope` | 作用域注册、事件路由与分层存储；当前为独立库 | `packages/core/scope/src/{index,store}.ts` |
-| `src/core/session` | `ctx.sessions`：事件溯源会话日志与派生消息历史 | `packages/core/session/src/*.ts` |
-| `src/core/session-projection` | `ctx.sessionProjections`：日志派生状态的 projection 注册与驱动 | `packages/session/session-projection/src/{index,types}.ts` |
-| `src/core/session-persistence` | `ctx.sessionPersistence`：Session 持久化抽象接口、handle 和共享校验 | `packages/session/session-persistence/src/{index,handle,storage-contract,errors,revision}.ts` |
-| `src/core/support` | 本地支撑代码（当前 `brand`、`values`、`typert-protocol`）；不是独立 Core 模块 | `packages/util/{brand,values}/src/index.ts`、`packages/typert/protocol/src/types.ts` |
-| `src/core/agent` | `AgentService` / `ctx.agent`：读取配置、校验输入、启动循环 | `packages/core/agent/src/index.ts` |
-| `src/core/agent-loop` | 非流式 turn loop：模型 → 工具 → 工具结果 → 模型 | `packages/core/agent-loop/src/agent.ts` |
-| `src/core/llm` | session 使用的消息/工具/调用配置协议类型，以及自写非流式 DeepSeek 客户端 | `packages/llm/llm/src/{brand,message,types,call-config,assistant-stream}.ts`；DeepSeek 客户端为自写 |
-| `src/core/system-prompt` | 阶段一的单个 system prompt | `packages/core/system-prompt/src/index.ts` |
-| `src/core/tools` | `ctx.tools`：工具注册、schema 和执行 | `packages/core/tools/src/index.ts` |
+| `src/core/session` | `ctx.sessions`：事件溯源会话日志与派生消息历史，已接入闭环 | `packages/core/session/src/*.ts` |
+| `src/core/session-projection` | `ctx.sessionProjections`：已搭建，未接入 | `packages/session/session-projection/src/{index,types}.ts` |
+| `src/core/session-persistence` | `ctx.sessionPersistence`：抽象接口，未接入后端 | `packages/session/session-persistence/src/{index,handle,storage-contract,errors,revision}.ts` |
+| `src/core/support` | 本地支撑代码（`brand`、`values`、`typert-protocol`）；不是独立 Core 模块 | `packages/util/{brand,values}/src/index.ts`、`packages/typert/protocol/src/types.ts` |
+| `src/core/agent` | `AgentService` / `ctx.agent`：保存路由并委托 `ctx.agentLoop` | `packages/core/agent/src/index.ts` |
+| `src/core/agent-loop` | `ctx.agentLoop`：非流式模型 → 工具 → 结果回写循环，并写 session 事件 | `packages/core/agent-loop/src/agent.ts` |
+| `src/core/llm` | `ctx.llm`、协议类型与消息构造；`deepseek.ts` 是自写非流式适配器插件 | `packages/llm/llm/src/{brand,message,types,call-config,assistant-stream}.ts`；适配器为自写 |
+| `src/core/system-prompt` | `ctx.systemPrompt`：有序文本段注册与渲染，默认爬虫提示词 | `packages/core/system-prompt/src/index.ts` |
+| `src/core/tools` | `ctx.tools`：工具注册、声明投影和执行 | `packages/core/tools/src/index.ts` |
 | `src/tools` | 具体工具插件；服务商调用留在工具内部 | 上游具体的工具包，不在 core |
 | `src/main.ts` | Cordis 组合根：加载插件并处理 CLI 输入输出 | 上游宿主/入口的组合方式 |
 
@@ -103,19 +104,20 @@ agent-crawler/
 │   │   │   ├── index.ts           # Agent 服务：配置与运行入口
 │   │   │   └── README.md          # agent 模块说明
 │   │   ├── agent-loop/
-│   │   │   ├── index.ts           # 最小模型/工具循环
+│   │   │   ├── index.ts           # ctx.agentLoop：模型/工具循环与 session 事件
 │   │   │   └── README.md          # agent-loop 模块说明
 │   │   ├── llm/
-│   │   │   ├── index.ts           # session 所需的 LLM 协议类型汇总
+│   │   │   ├── index.ts           # LLM 协议、消息构造与服务汇总
+│   │   │   ├── runtime.ts         # ctx.llm：适配器注册与非流式 complete
 │   │   │   ├── brand.ts           # LLM 品牌 ID（上游复制）
-│   │   │   ├── message.ts         # 消息角色与来源类型（上游复制）
+│   │   │   ├── message.ts         # 消息类型与不可变构造（上游复制+适配）
 │   │   │   ├── types.ts           # 内容/流块/工具类型（上游复制）
 │   │   │   ├── call-config.ts     # 调用配置与比较（上游复制）
 │   │   │   ├── assistant-stream.ts# AssistantStreamRecord 类型（上游复制）
-│   │   │   ├── deepseek.ts        # 非流式 chat completions 请求（自写）
+│   │   │   ├── deepseek.ts        # DeepSeek 适配器插件（自写）
 │   │   │   └── README.md          # llm 模块说明
 │   │   ├── system-prompt/
-│   │   │   ├── index.ts           # 阶段一 system prompt
+│   │   │   ├── index.ts           # ctx.systemPrompt：文本段注册与渲染
 │   │   │   └── README.md          # system-prompt 模块说明
 │   │   └── tools/
 │   │       ├── registry.ts        # ctx.tools：注册、schema、执行
@@ -126,6 +128,7 @@ agent-crawler/
 │       ├── web-fetch.ts           # web_fetch：HTTP + HTML 转文本
 │       └── web-search.ts          # web_search（Tavily）
 ├── test/
+│   ├── agent-loop.test.ts         # mock 适配器验证最小闭环
 │   ├── baidu.html                 # 实测抓取的百度 HTML
 │   └── web-fetch.test.ts          # web_fetch 的本地与实时测试
 ├── lib/                           # tsc 生成目录（ignored）
@@ -142,22 +145,27 @@ agent-crawler/
 pnpm test
 ```
 
-测试位于 `test/web-fetch.test.ts`，覆盖：
+测试位于 `test/`，覆盖：
 
-- 通过本地 HTTP 服务验证 HTML 标题与正文提取；
+- `test/agent-loop.test.ts`：用 mock LLM 适配器跑通“模型请求 → 工具调用 →
+  工具结果回到模型 → 最终回答”，并检查 session 派生历史；
+- `test/web-fetch.test.ts`：通过本地 HTTP 服务验证 HTML 标题与正文提取；
 - 实时访问 `https://www.baidu.com/`，验证标题和正文能被提取；
 - 实时访问 `https://www.ncat1.app/`，确认该站点的 `850` 反爬挑战页会被
   `web_fetch` 识别成明确错误，而不是误报为正文。
 
 ## 工作流程
 
-1. `src/main.ts` 创建 Cordis `Context`，依次加载工具注册表、三个工具插件
-   和 Agent 插件。
-2. Agent 把主题交给 DeepSeek，模型通过 `tools` 选择工具。
-3. 模型调用 `web_search` 找候选来源，再调用 `web_fetch` 读取相关页面；
-   涉及本地资料时调用 `read_file`。
-4. 工具结果追加回对话，最多 8 轮；模型给出带来源的中文结论。
-5. CLI 把结论写到标准输出，把工具调用进度写到标准错误。
+1. `src/main.ts` 创建 Cordis `Context`，加载 LLM、DeepSeek 适配器、
+   system prompt、session、工具注册表、三个工具、agent-loop 和 agent。
+2. `ctx.agent.run(topic)` 把主题交给 `ctx.agentLoop`；loop 创建 session，
+   写入 system/user 消息和初始 request header。
+3. 每轮从 session 日志派生消息，调用 `ctx.llm.complete`；模型通过
+   `ctx.tools` 选择工具，工具结果作为 `tool/result` 事件写回。
+4. 模型调用 `web_search` 找候选来源，再调用 `web_fetch` 读取相关页面；
+   涉及本地资料时调用 `read_file`。最多 8 轮，之后给出带来源的中文结论。
+5. CLI 把结论写到标准输出，把工具调用进度写到标准错误；运行结束 detach
+   session，事件日志随内存释放。
 
 ## 当前边界
 
@@ -165,15 +173,13 @@ pnpm test
   抓取 20 秒、搜索 30 秒。
 - `web_fetch` 只返回可读文本，不处理 PDF、图片和 JavaScript 渲染的页面。
 - `read_file` 只读 UTF-8 文本，路径限制在启动时的工作目录内。
-- 没有持久化、配置加载器和多模型适配层；每次运行都是新对话。
-- `scope`、`session`、`session-projection`、`session-persistence` 已按上游
-  复制，但尚未接入 `main.ts` / agent。
-- `session-projection` 依赖本地 session 和 `zod` 4.4.3；尚未注册 projection
-  定义或提供调用方。
-- `session-persistence` 只有抽象接口和共享校验，没有 JSONL 后端或调用方。
-- `session` 的 `dsh-brand`、`dsh-util-values`、`dsh-typert-protocol` 已由
-  本地 `src/core/support/` 提供，`dsh-llm` 的 session 编译子集已由
-  `src/core/llm/` 提供；当前 `pnpm typecheck` 通过。
-- `core/llm` 的协议子集不含 image/file 块、Provider 和流式运行时；
-  `deepseek.ts` 仍是自写非流式客户端。
-- 没有接入 BOSS 直聘、抖音、小红书等平台来源，也没有事件采集和关系输出。
+- 没有持久化、配置加载器和多模型路由；每次运行创建并释放一个新 session。
+- `session` 已接入闭环；`session-projection` 和 `session-persistence` 已按
+  上游搭建但未接线，后者没有 JSONL 后端。
+- `session` 的 `dsh-brand`、`dsh-util-values`、`dsh-typert-protocol` 由本地
+  `src/core/support/` 提供，LLM 协议子集由 `src/core/llm/` 提供；
+  `ctx.typert` 不存在时 session 的 typert 注册回调不运行。
+- `core/llm` 只有非流式 `ctx.llm` 和固定 `deepseek` 适配器；不含 image/file
+  块、流式运行时、重试、路由和能力发现。
+- 没有接入 BOSS 直聘、抖音、小红书等平台来源，也没有持久化的事件采集和
+  关系输出。

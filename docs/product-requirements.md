@@ -344,8 +344,9 @@ pnpm crawler "2025 年 AI Agent 产品发布与融资"
 
 ## 8. 与现有文档和代码的关系
 
-- 当前 [README](../README.md) 描述的是单次运行的最小 Agent Loop，尚未接入
-  事件采集、关系溯源和报告输出；本文是下一步的产品需求，不代表已有实现。
+- 当前 [README](../README.md) 描述的是最小 Agent Core（含内存 session 日志），
+  尚未接入持久化事件采集、关系溯源和报告输出；本文是下一步的产品需求，
+  不代表已有实现。
 - [Cordis 爬虫教程](cordis-tutorial.md) 中的并发、队列、去重和 scheduler
   是教学示例，不是第一版产品承诺；第一版明确不包含定时任务和持续抓取。
 - 现有 `web_search` 可作为候选页面发现入口，但搜索结果不是证据；`web_fetch`

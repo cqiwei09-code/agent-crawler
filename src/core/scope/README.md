@@ -25,7 +25,7 @@
 
 - `@deepseek-ai/cordis`：`Context`、`Fiber`、`Context.filter`、`ctx.plugin`、
   `fiber.ctx.extend`、`ctx.effect`、`fiber.dispose`、`fiber.inertia`。
-- 项目内无其他依赖；当前也还没有模块 import 它。
+- 项目内不依赖其他模块；当前被 `core/session` import。
 
 ## 上游对照
 
@@ -36,6 +36,6 @@
 
 ## 当前状态
 
-第一阶段骨架已就位，尚未接入 `src/core/tools`、`src/core/session` 等注册表。
-接入时由使用方通过 `createScope()` 创建 scoped context，并用
-`ScopedLayers.effect()` 管理注册生命周期。
+第一阶段骨架已就位，当前由 `core/session` 使用 `scopeOf` / `scopeTarget`
+做事件路由判定。最小闭环没有创建 scoped context，也没有让 `ctx.tools` 或
+`ctx.agentLoop` 使用 scope 分层。

@@ -8,6 +8,11 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import { AgentService } from './core/agent/index.ts'
+import { AgentLoop } from './core/agent-loop/index.ts'
+import { LlmService } from './core/llm/index.ts'
+import * as deepseek from './core/llm/deepseek.ts'
+import { SessionStore } from './core/session/index.ts'
+import { SystemPrompt } from './core/system-prompt/index.ts'
 import { ToolRegistry } from './core/tools/registry.ts'
 import * as readFile from './tools/read-file.ts'
 import * as webFetch from './tools/web-fetch.ts'
@@ -34,19 +39,23 @@ const topic = process.argv.slice(2).join(' ').trim()
 const ctx = new Context()
 
 try {
+  await ctx.plugin(LlmService)
+  const apiKey = env('DEEPSEEK_API_KEY')
+  const baseURL = env('DEEPSEEK_BASE_URL')
+  await ctx.plugin(deepseek, {
+    ...(apiKey ? { apiKey } : {}),
+    ...(baseURL ? { baseURL } : {}),
+  })
+  await ctx.plugin(SystemPrompt)
+  await ctx.plugin(SessionStore)
   await ctx.plugin(ToolRegistry)
   const tavilyKey = env('TAVILY_API_KEY')
   await ctx.plugin(webSearch, { ...(tavilyKey ? { apiKey: tavilyKey } : {}) })
   await ctx.plugin(webFetch)
   await ctx.plugin(readFile, { root: process.cwd() })
-  const apiKey = env('DEEPSEEK_API_KEY')
+  await ctx.plugin(AgentLoop)
   const model = env('DEEPSEEK_MODEL')
-  const baseURL = env('DEEPSEEK_BASE_URL')
-  await ctx.plugin(AgentService, {
-    ...(model ? { model } : {}),
-    ...(baseURL ? { baseURL } : {}),
-    ...(apiKey ? { apiKey } : {}),
-  })
+  await ctx.plugin(AgentService, { ...(model ? { model } : {}) })
 
   const agent = ctx.agent
   process.stdout.write(`agent-crawler: agent loaded (${agent.status()})\n`)

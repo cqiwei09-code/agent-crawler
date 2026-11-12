@@ -1,4 +1,5 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
+import type { ToolSchema } from '../llm/index.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -21,16 +22,6 @@ export interface ToolDefinition {
    * into a tool result so the model can recover.
    */
   execute(args: unknown, signal?: AbortSignal): Promise<string>
-}
-
-/** OpenAI-compatible function schema sent to the model. */
-export interface ToolSchema {
-  type: 'function'
-  function: {
-    name: string
-    description: string
-    parameters: Record<string, unknown>
-  }
 }
 
 /**
@@ -66,15 +57,12 @@ export class ToolRegistry extends Service {
     return [...this.definitions.values()]
   }
 
-  /** Function schemas for the chat-completions request. */
+  /** Provider-neutral tool declarations for the next model request. */
   schemas(): ToolSchema[] {
     return this.list().map((tool) => ({
-      type: 'function',
-      function: {
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.parameters,
-      },
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
     }))
   }
 

@@ -12,7 +12,7 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty",
-    "test": "node --test test/web-fetch.test.ts",
+    "test": "node --import tsx/esm --test test/*.test.ts",
     "clean": "tsc -b --clean",
     "dev": "tsc -b && node --import tsx/esm src/main.ts",
     "start": "node lib/main.js",

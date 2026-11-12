@@ -11,21 +11,6 @@
 
 import type { MessageId, ProviderRequestId, ToolCallId } from './brand.ts'
 
-export type {
-  AssistantMessage,
-  DeveloperMessage,
-  AssistantProviderMetadata,
-  Message,
-  MessageSource,
-  MessageSourceMap,
-  ModelMessageSource,
-  SystemMessage,
-  SystemPromptMessageSource,
-  ToolMessageSource,
-  ToolResultMessage,
-  UserMessage,
-} from './message.ts'
-
 /** Serializable provider or transport failure facts; policy decides whether they are retryable. */
 export interface LlmFailure {
   /** Human-readable provider or transport failure. */

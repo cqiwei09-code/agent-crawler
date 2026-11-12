@@ -2,66 +2,68 @@
 
 ## 职责
 
-本模块有两部分：
+提供与具体服务商无关的 LLM 协议类型、不可变消息构造，以及 `ctx.llm`
+服务。DeepSeek 适配器插件把协议消息转换成 `/chat/completions` 请求，并
+把响应转回内容块。
 
-- **LLM 协议类型**：session 使用的消息、工具、调用配置、错误和流记录类型，
-  与具体服务商无关。
-- **DeepSeek 客户端**：`deepseek.ts` 把内部消息格式转换成
-  DeepSeek/OpenAI-compatible `/chat/completions` 请求，解析 assistant 文本
-  和 tool calls；一次调用只发一个非流式请求，供 `core/agent-loop` 使用。
+## 关键文件
 
-## 文件
-
-- `index.ts`：本项目组合文件，只汇总 session 需要的协议类型和
-  `callConfigEquals`。
-- `brand.ts`：`MessageId`、`ToolCallId`、`ProviderRequestId`、
-  `ReasoningEffortId` 等品牌 ID。
-- `message.ts`：消息来源、角色和 `Message` 类型。
-- `types.ts`：内容块、结束原因、Token 用量、流块、工具声明和工具历史。
-- `call-config.ts`：`LlmCallConfig`、适配器默认值和 `callConfigEquals`。
-- `assistant-stream.ts`：只保留 `AssistantStreamRecord` 类型。
-- `deepseek.ts`：自写的非流式 DeepSeek 客户端。
+- `index.ts`：模块汇总入口。
+- `runtime.ts`：`ctx.llm` 服务、`LlmAdapter` / `LlmRequest` /
+  `LlmCompletion` / `LlmResult`。
+- `deepseek.ts`：DeepSeek 非流式适配器和 `llm-deepseek` 插件。
+- `message.ts`：消息角色、来源、`Message` 类型和构造/冻结函数。
+- `types.ts`：内容块、结束原因、Token 用量、工具声明和流记录类型。
+- `call-config.ts`：`LlmCallConfig`、适配器默认值和比较函数。
+- `brand.ts`：消息、工具调用、请求等品牌 ID。
+- `assistant-stream.ts`：`AssistantStreamRecord` 类型。
 
 ## 对外接口
 
-协议类型从 `index.ts` 导出，session 主要使用：
+- `ctx.llm.registerAdapter(adapter)`：注册一个 `LlmAdapter`。
+- `ctx.llm.complete(request)`：执行一次非流式调用，返回带
+  `provider`/`model` 来源的 `AssistantMessage`。
+- `createSystemMessage`、`createUserMessage`、`createAssistantMessage`、
+  `createToolResultMessage`：返回冻结且带新 ID 的消息。
+- 协议类型：`Message`、`ContentBlock`、`ToolSchema`、`TokenUsage`、
+  `FinishReason`、`LlmCallConfig` 等。
+- `llm-deepseek` 插件配置：`{ apiKey?, baseURL? }`。
 
-- `Message`、`AssistantMessage`、`DeveloperMessage`、`SystemMessage`、
-  `ToolResultMessage`、`UserMessage`
-- `ToolSchema`、`ToolHistory`
-- `LlmCallConfig`、`LlmCallConfigAdapterDefaults`、`callConfigEquals`
-- `LlmFailure`、`TokenUsage`、`SystemPromptUpdate`、`AssistantStreamRecord`
+## 依赖关系
 
-`deepseek.ts` 对外提供：
+```text
+core/agent-loop
+└── ctx.llm.complete / create*Message
+    └── core/llm/runtime
+        └── adapter
+            └── core/llm/deepseek
+                └── fetch
 
-- `chatCompletion(options): Promise<ChatResult>`
-- 类型 `ToolCall`、`ChatMessage`、`ChatTool`、`ChatOptions`、`ChatResult`
-- `DeepSeekError`：请求失败时抛出，可携带 HTTP 状态码。
+core/session
+└── [类型] core/llm
+```
 
-## 依赖的本项目模块
+- `runtime.ts` 只依赖 Cordis、本地 `message.ts` 和 `types.ts`。
+- `deepseek.ts` 依赖 `ctx.llm`，不依赖 session、agent 或具体工具。
+- 协议文件依赖 `core/support/brand.ts` 和 `core/support/values.ts`。
 
-- 协议文件只 import `../support/brand.ts` 和同目录类型文件。
-- `deepseek.ts` 不 import 任何本项目模块，直接使用全局 `fetch` 和
-  `AbortSignal`。
+## 上游来源
 
-## 上游对照
+`brand.ts`、`message.ts`、`types.ts`、`call-config.ts`、
+`assistant-stream.ts` 来源为 `deepseek-ai/deepseek-harness`
+`packages/llm/llm/src/` @ `dsh-v0.2.2-rc.1`，许可证 MIT。
 
-- `brand.ts`、`message.ts`、`types.ts`、`call-config.ts`、
-  `assistant-stream.ts` 来源为 `deepseek-ai/deepseek-harness`
-  `packages/llm/llm/src/` @ `dsh-v0.2.2-rc.1`，许可证 MIT。
-- 只复制 session 编译所需的部分：
-  - `message.ts` 未复制消息构造和冻结实现；
-  - `types.ts` 未复制 image/file 块、Provider/路由元数据和
-    `GenerateOptions`；
-  - `call-config.ts` 未复制 `GenerateOptions` 标记和 `ConfigureCall`；
-  - `assistant-stream.ts` 未复制流式装配和读取实现。
-- 未复制上游 `packages/llm/llm/src/index.ts` 的运行时 `LlmRuntime`，也未
-  接入 DeepSeek Provider 或其他 LLM 包。
-- `deepseek.ts` 是自写精简客户端，不是上游代码；只支持非流式 chat
-  completions，120 秒超时，没有多模型路由。
+本项目适配：
+
+- `message.ts` 增加上游不可变消息构造，ID 改用 Node `crypto.randomUUID`，
+  brand/deepFreeze 使用本地 `core/support`。
+- `types.ts` 只保留 session 和闭环需要的块，不含 image/file、附件和
+  `GenerateOptions`。
+- 未复制上游 `LlmRuntime` 的路由、重试、流式装配和请求瀑布。
+- `deepseek.ts` 是自写适配器，不是上游代码；只支持非流式调用和固定
+  `deepseek` provider，没有多模型路由。
 
 ## 当前边界
 
-- 协议类型目前只服务 session 的编译和类型约束，没有运行时 Provider、
-  流式接口或工具循环接线。
-- 后续需要流式、模型路由或附件时，再按上游补齐对应模块。
+非流式；没有 Provider 重试、请求并发控制、流式输出、reasoning 内容的
+wire 映射或模型能力发现。缺少 API Key 时由适配器在调用时报告。
