@@ -44,10 +44,8 @@ CLI 会自动读取工作目录下的 `.env`。
 
 | 本项目 | 职责 | 上游路径（参考/复制） |
 | --- | --- | --- |
-| `src/core/scope` | 作用域注册、事件路由与分层存储；当前为独立库 | `packages/core/scope/src/{index,store}.ts` |
+| `src/core/scope` | 作用域注册与事件路由；当前为独立库 | `packages/core/scope/src/index.ts` |
 | `src/core/session` | `ctx.sessions`：事件溯源会话日志与派生消息历史，已接入闭环 | `packages/core/session/src/*.ts` |
-| `src/core/session-projection` | `ctx.sessionProjections`：已搭建，未接入 | `packages/session/session-projection/src/{index,types}.ts` |
-| `src/core/session-persistence` | `ctx.sessionPersistence`：抽象接口，未接入后端 | `packages/session/session-persistence/src/{index,handle,storage-contract,errors,revision}.ts` |
 | `src/core/support` | 本地支撑代码（`brand`、`values`、`typert-protocol`）；不是独立 Core 模块 | `packages/util/{brand,values}/src/index.ts`、`packages/typert/protocol/src/types.ts` |
 | `src/core/agent` | `AgentService` / `ctx.agent`：保存路由并委托 `ctx.agentLoop` | `packages/core/agent/src/index.ts` |
 | `src/core/agent-loop` | `ctx.agentLoop`：非流式模型 → 工具 → 结果回写循环，并写 session 事件 | `packages/core/agent-loop/src/agent.ts` |
@@ -78,23 +76,11 @@ agent-crawler/
 │   ├── core/
 │   │   ├── scope/
 │   │   │   ├── index.ts           # 作用域注册与事件路由（上游复制）
-│   │   │   ├── store.ts           # 分层存储与 effect 所有权（上游复制）
 │   │   │   └── README.md          # scope 模块说明
 │   │   ├── session/
 │   │   │   ├── index.ts           # ctx.sessions：事件日志与派生历史
 │   │   │   ├── types.ts 等         # 上游 session 源码（依赖已本地化）
 │   │   │   └── README.md          # session 模块说明
-│   │   ├── session-projection/
-│   │   │   ├── index.ts           # ctx.sessionProjections：projection 注册与驱动
-│   │   │   ├── types.ts           # projection 类型表与 view 类型辅助
-│   │   │   └── README.md          # session-projection 模块说明
-│   │   ├── session-persistence/
-│   │   │   ├── index.ts           # ctx.sessionPersistence：持久化抽象服务
-│   │   │   ├── handle.ts          # SessionHandle 读写接口
-│   │   │   ├── storage-contract.ts# 后端共享的存储校验
-│   │   │   ├── errors.ts          # 持久化错误类型
-│   │   │   ├── revision.ts        # revision 品牌类型
-│   │   │   └── README.md          # session-persistence 模块说明
 │   │   ├── support/
 │   │   │   ├── brand.ts           # 品牌类型辅助（上游复制）
 │   │   │   ├── values.ts          # JSON 值与冻结辅助（上游复制）
@@ -174,8 +160,7 @@ pnpm test
 - `web_fetch` 只返回可读文本，不处理 PDF、图片和 JavaScript 渲染的页面。
 - `read_file` 只读 UTF-8 文本，路径限制在启动时的工作目录内。
 - 没有持久化、配置加载器和多模型路由；每次运行创建并释放一个新 session。
-- `session` 已接入闭环；`session-projection` 和 `session-persistence` 已按
-  上游搭建但未接线，后者没有 JSONL 后端。
+- `session` 已接入闭环；持久化和 projection 能力尚未实现。
 - `session` 的 `dsh-brand`、`dsh-util-values`、`dsh-typert-protocol` 由本地
   `src/core/support/` 提供，LLM 协议子集由 `src/core/llm/` 提供；
   `ctx.typert` 不存在时 session 的 typert 注册回调不运行。

@@ -11,9 +11,6 @@
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import { Context as CordisContext } from '@deepseek-ai/cordis'
 
-export { AnonymousEntries, NamedEntries, ScopedLayers } from './store.ts'
-export type { ScopeLayer } from './store.ts'
-
 /** An opaque, identity-compared scope key. */
 export type ScopeKey = object
 
@@ -35,7 +32,7 @@ const carrierKeys = new WeakMap<object, ScopeKey | undefined>()
 /**
  * The enclosing scope of each key. One relation powers both directions of
  * scope nesting: registration views inherit DOWN the chain (a child scope
- * sees its ancestors' layers — {@link ScopedLayers}), and event admission
+ * sees its ancestors' layers), and event admission
  * extends UP it (a listener tagged with an ancestor receives events dispatched
  * to a descendant key — {@link scopeTarget}).
  */

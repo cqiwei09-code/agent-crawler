@@ -90,17 +90,7 @@ src/core/session/index.ts
 src/core/session/{types,repair,request-header,surface,tool-history}.ts
 └── src/core/support/*、src/core/llm/index.ts、同目录类型文件
 
-src/core/session-projection/index.ts
-├── @deepseek-ai/cordis
-├── zod
-├── src/core/session/index.ts
-└── ./types.ts
-
-src/core/session-persistence/{index,handle,errors,storage-contract,revision}.ts
-└── @deepseek-ai/cordis、src/core/session/index.ts、
-    src/core/support/{brand,values}.ts
-
-src/core/scope/*             → @deepseek-ai/cordis
+src/core/scope/index.ts      → @deepseek-ai/cordis
 src/core/support/brand.ts    → 无 import
 src/core/support/values.ts   → 无 import
 src/core/support/typert-protocol.ts → 无 import
@@ -136,10 +126,6 @@ src/tools/*.apply(...)
 
 ## 未接入的模块
 
-- `src/core/session-projection`：已复制并声明 `ctx.sessionProjections`，
-  没有在 `main.ts` 注册，也没有 projection 定义或调用方。
-- `src/core/session-persistence`：只有抽象接口和共享校验，没有 JSONL
-  后端或调用方。
 - `src/core/scope`：被 session import，不注册 `ctx.*` 服务。
 - `src/core/support`：被 session 和 llm 使用，不注册服务。
 
@@ -155,5 +141,4 @@ src/tools/*.apply(...)
 - `ctx.systemPrompt` 是叶子服务，不 import 其他本项目模块。
 - `src/main.ts` 是唯一组合根，也是唯一 import 具体工具和 DeepSeek 适配器
   的地方。
-- session 已进入最小闭环；projection 和 persistence 仍保持“已搭建、未
-  接线”的状态，未在本阶段瘦身或删除。
+- session 已进入最小闭环；projection 和持久化能力尚未实现。

@@ -53,6 +53,6 @@
 - `src/core/llm` 使用 session 需要的协议子集，并由最小闭环提供非流式
   DeepSeek 适配器。
 - 当前已在 `src/main.ts` 注册，并由 `core/agent-loop` 创建和释放每次运行
-  的 session；`session-projection` 和 `session-persistence` 仍未接入。
+  的 session。
 - 本项目适配：会话生命周期由 loop 的 `prepare + enter + announce` 手动
   管理，结束时 detach；没有持久化后端。
