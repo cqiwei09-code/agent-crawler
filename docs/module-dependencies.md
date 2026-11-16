@@ -48,8 +48,7 @@ src/core/agent-loop/index.ts
           src/core/tools/registry.ts      （Context 增强）
 
 src/core/llm/index.ts
-└── ./assistant-stream.ts, ./brand.ts, ./call-config.ts,
-    ./message.ts, ./runtime.ts, ./types.ts
+└── ./brand.ts, ./call-config.ts, ./message.ts, ./runtime.ts, ./types.ts
 
 src/core/llm/runtime.ts
 ├── @deepseek-ai/cordis
@@ -70,7 +69,7 @@ src/core/llm/message.ts
 ├── ./brand.ts                           （类型）
 └── ./types.ts                           （类型）
 
-src/core/llm/{brand,call-config,assistant-stream}.ts
+src/core/llm/{brand,call-config}.ts
 └── src/core/support/brand.ts 或 ./types.ts
 
 src/core/tools/registry.ts

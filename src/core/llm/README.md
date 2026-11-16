@@ -16,7 +16,6 @@
 - `types.ts`：内容块、结束原因、Token 用量、工具声明和流记录类型。
 - `call-config.ts`：`LlmCallConfig`、适配器默认值和比较函数。
 - `brand.ts`：消息、工具调用、请求等品牌 ID。
-- `assistant-stream.ts`：`AssistantStreamRecord` 类型。
 
 ## 对外接口
 
@@ -49,9 +48,9 @@ core/session
 
 ## 上游来源
 
-`brand.ts`、`message.ts`、`types.ts`、`call-config.ts`、
-`assistant-stream.ts` 来源为 `deepseek-ai/deepseek-harness`
-`packages/llm/llm/src/` @ `dsh-v0.2.2-rc.1`，许可证 MIT。
+`brand.ts`、`message.ts`、`types.ts`、`call-config.ts` 来源为
+`deepseek-ai/deepseek-harness` `packages/llm/llm/src/` @ `dsh-v0.2.2-rc.1`，
+许可证 MIT。
 
 本项目适配：
 

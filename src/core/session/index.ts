@@ -226,7 +226,6 @@ function assertSessionEventEnvelope(value: unknown, index: number): asserts valu
     case 'developer/message':
     case 'system/message':
     case 'user/message':
-    case 'assistant/attempt':
     case 'assistant/message':
     case 'tool/result':
       assertCurrentLlmShape(event, index)
@@ -260,29 +259,23 @@ function assertCurrentLlmShape(event: Record<string, unknown>, index: number): v
     }
   }
   const type = event['type']
-  if (type === 'assistant/attempt') {
-    assertAssistantSettlementShape(record, type, index)
-    return
-  }
   if (!isMessageEventType(type)) return
   assertMessageEventShape(event, `seed ${type} at index ${index}`)
   if (type === 'assistant/message') {
-    assertAssistantSettlementShape(record, type, index)
+    assertAssistantSettlementShape(record, index)
   }
 }
 
-/** Validate fields used directly by restored Session lifecycle logic without replaying the embedded stream. */
+/** Validate turn and step fields used by restored assistant messages. */
 function assertAssistantSettlementShape(
   data: Record<string, unknown> | undefined,
-  type: 'assistant/attempt' | 'assistant/message',
   index: number,
 ): void {
   const turn = data?.['turn']
   const step = data?.['step']
   if (typeof turn !== 'number' || !Number.isSafeInteger(turn) || turn < 0 || Object.is(turn, -0)
-    || typeof step !== 'number' || !Number.isSafeInteger(step) || step < 0 || Object.is(step, -0)
-    || !Array.isArray(data?.['stream'])) {
-    throw new Error(`seed ${type} at index ${index} has invalid settlement fields`)
+    || typeof step !== 'number' || !Number.isSafeInteger(step) || step < 0 || Object.is(step, -0)) {
+    throw new Error(`seed assistant/message at index ${index} has invalid settlement fields`)
   }
 }
 
@@ -587,8 +580,6 @@ export class Session {
    * Restore a detached session by adopting an independently owned or deeply frozen seed.
    * Runtime-required event fields, event envelopes, sequence continuity, surface
    * transitions, and header fields are validated without copying or freezing events.
-   * Embedded Assistant streams remain opaque until a stream consumer or storage
-   * verifier reads them.
    * @param id - restored session identity.
    * @param seed - independently owned or deeply frozen events.
    * @param header - independently owned storage metadata.
@@ -769,10 +760,8 @@ export class Session {
    *   events this one derives from. REQUIRED for
    *   {@link SurfaceEventType} events (every message-producing event must
    *   declare how it joins the surface, the sole source of derived model
-   *   history) and
-   *   rejected by the compiler for non-surface types like `turn/start` or
-   *   `assistant/attempt`. Assistant messages embed their exact provider
-   *   stream and cannot cite top-level source events.
+   *   history) and rejected by the compiler for non-surface events. Assistant
+   *   messages cannot cite top-level source events.
    * @returns the logged event — its assigned `seq`/`time` plus the SNAPSHOT of
    *   `data` that entered the log, so reading `event.data` back sees the logged
    *   value, never the caller's still-mutable input.

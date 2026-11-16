@@ -177,7 +177,6 @@ export class AgentLoop extends Service {
         turn,
         step: round,
         message: result.message,
-        stream: [],
         ...(result.usage === undefined ? {} : { usage: result.usage }),
       }, { surfaceOp: 'append' })
 
