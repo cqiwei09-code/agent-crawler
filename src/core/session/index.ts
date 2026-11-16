@@ -10,15 +10,14 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import { isAbsolute } from 'node:path'
 import { brandString } from '../support/brand.ts'
-import { assertNever, deepFreeze, snapshotJsonValue } from '../support/values.ts'
+import { deepFreeze, snapshotJsonValue } from '../support/values.ts'
 import { scopeOf, scopeTarget } from '../scope/index.ts'
 import type { Scoped } from '../scope/index.ts'
 import type { Message } from '../llm/index.ts'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
-import type { CreateSessionOptions, PrepareSessionOptions, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
-import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
+import type { SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SurfaceIntent, SurfaceEventType } from './types.ts'
+import { SurfaceManager, validateSessionEventData } from './surface.ts'
 import type { SessionSurface } from './surface.ts'
 
 export * from './types.ts'
@@ -69,253 +68,6 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-/** Validate and freeze one detached creation header in place. */
-function validateSessionHeader(id: SessionId, input: unknown): SessionHeader {
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error('session header is not a plain JSON record')
-  }
-  const record = input as Record<string, unknown>
-  if (Object.hasOwn(record, 'seedLength')) {
-    throw new Error('session header has invalid field "seedLength"')
-  }
-  if (record.version !== SESSION_FORMAT_VERSION) {
-    throw new Error(`session header version must be ${SESSION_FORMAT_VERSION}, got ${String(record.version)}`)
-  }
-  if (record.id !== id) {
-    throw new Error(`session header id "${String(record.id)}" does not match session id "${id}"`)
-  }
-  if (typeof record.createdAt !== 'number'
-    || !Number.isSafeInteger(record.createdAt)
-    || record.createdAt < 0) {
-    throw new Error('session header createdAt must be a non-negative safe integer')
-  }
-  if (record.cwd !== undefined) {
-    if (typeof record.cwd !== 'string') throw new Error('session header cwd must be a string')
-    if (!isAbsolute(record.cwd)) {
-      throw new Error(`session header cwd must be an absolute path, got "${record.cwd}"`)
-    }
-  }
-  if (record.parentSession !== undefined && typeof record.parentSession !== 'string') {
-    throw new Error('session header parentSession must be a string')
-  }
-  if (typeof record.isSeeded !== 'boolean') {
-    throw new Error('session header isSeeded must be a boolean')
-  }
-  if (record.origin !== undefined && record.origin !== 'subagent') {
-    throw new Error('session header origin must be "subagent"')
-  }
-  if (record.delegationDepth !== undefined
-    && (typeof record.delegationDepth !== 'number' || !Number.isSafeInteger(record.delegationDepth) || record.delegationDepth < 0)) {
-    throw new Error('session header delegationDepth must be a non-negative safe integer')
-  }
-  if (record.agentPreset !== undefined && typeof record.agentPreset !== 'string') {
-    throw new Error('session header agentPreset must be a string')
-  }
-  return deepFreeze(record as unknown as SessionHeader)
-}
-
-/** Validate and freeze one exclusively owned persistence header in place. */
-function validateRestoredSessionHeader(id: SessionId, input: unknown): SessionHeader {
-  if (input !== null && typeof input === 'object' && !Array.isArray(input)) {
-    const prototype = Reflect.getPrototypeOf(input)
-    if (prototype !== Object.prototype && prototype !== null) {
-      throw new Error('session header is not a plain JSON record')
-    }
-  }
-  return validateSessionHeader(id, input)
-}
-
-/** Detach, validate, and freeze the creation metadata published by a session. */
-function snapshotSessionHeader(id: SessionId, source?: SessionHeader): SessionHeader {
-  const input: unknown = source === undefined
-    ? { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), isSeeded: false }
-    : source
-  const snapshot = snapshotJsonValue(input)
-  if (snapshot === undefined) throw new Error('session header is not losslessly JSON-serializable')
-  return validateSessionHeader(id, snapshot)
-}
-
-/**
- * Validate an exclusively owned event and deeply freeze its identified message
- * without copying the event. The caller transfers an object graph that no
- * producer retains and that shares no mutable children with another event.
- * Use {@link snapshotSessionEvent} when exclusive ownership is not guaranteed.
- * @param event - exclusively owned event imported across a trusted boundary.
- * @returns the same event object with a validated, deeply frozen message.
- * @throws when event-local surface metadata or message invariants are invalid; history relations are not checked.
- */
-export function adoptSessionEvent<T extends SessionEvent>(event: T): T {
-  validateSessionEventData(event, `session event at seq ${event.seq}`)
-  validateSurfaceMetadata(event)
-  assertMessageEventShape(
-    event,
-    `session event at seq ${event.seq}`,
-  )
-  switch (event.type) {
-    case 'user/message':
-      deepFreeze(event.data)
-      break
-    case 'system/message':
-    case 'assistant/message':
-    case 'tool/result':
-      deepFreeze(event.data.message)
-      break
-    default:
-      // SessionEventMap is merge-extensible; plugin-owned events carry no core message.
-      break
-  }
-  return event
-}
-
-/**
- * Detach one event while preserving deep immutability for its identified message.
- * @param event - event imported across a query or persistence boundary.
- * @returns a detached event snapshot with a validated, deeply frozen message.
- */
-export function snapshotSessionEvent<T extends SessionEvent>(event: T): T {
-  return adoptSessionEvent(structuredClone(event))
-}
-
-/** Validate the fixed event envelope after one-pass JSON materialization. */
-function assertSessionEventEnvelope(value: unknown, index: number): asserts value is SessionEvent {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`seed event at index ${index} has an invalid event envelope`)
-  }
-  const event = value as Record<string, unknown>
-  for (const key in event) {
-    switch (key) {
-      case 'type':
-      case 'seq':
-      case 'time':
-      case 'data':
-      case 'surfaceOp':
-      case 'ignorable':
-        break
-      default:
-        throw new Error(`seed event at index ${index} has an invalid event envelope`)
-    }
-  }
-  const type = event['type']
-  const seq = event['seq']
-  const time = event['time']
-  if (typeof type !== 'string'
-    || typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 || Object.is(seq, -0)
-    || typeof time !== 'number' || !Number.isSafeInteger(time)
-    || event['data'] === undefined
-    || (event['ignorable'] !== undefined && event['ignorable'] !== true)) {
-    throw new Error(`seed event at index ${index} has an invalid event envelope`)
-  }
-  validateSessionEventData(event as SessionEvent, `seed ${type} at index ${index}`)
-  switch (type) {
-    case 'system/message':
-    case 'user/message':
-    case 'assistant/message':
-    case 'tool/result':
-      assertCurrentLlmShape(event, index)
-      break
-  }
-}
-
-/** Reject malformed messages at the seed/load boundary. */
-function assertCurrentLlmShape(event: Record<string, unknown>, index: number): void {
-  const data = event['data']
-  const record = typeof data === 'object' && data !== null
-    ? data as Record<string, unknown>
-    : undefined
-  const type = event['type']
-  if (!isMessageEventType(type)) return
-  assertMessageEventShape(event, `seed ${type} at index ${index}`)
-  if (type === 'assistant/message') {
-    assertAssistantSettlementShape(record, index)
-  }
-}
-
-/** Validate turn and step fields used by restored assistant messages. */
-function assertAssistantSettlementShape(
-  data: Record<string, unknown> | undefined,
-  index: number,
-): void {
-  const turn = data?.['turn']
-  const step = data?.['step']
-  if (typeof turn !== 'number' || !Number.isSafeInteger(turn) || turn < 0 || Object.is(turn, -0)
-    || typeof step !== 'number' || !Number.isSafeInteger(step) || step < 0 || Object.is(step, -0)) {
-    throw new Error(`seed assistant/message at index ${index} has invalid settlement fields`)
-  }
-}
-
-/** The surface event types whose payload carries an identified message. */
-function isMessageEventType(type: unknown): type is SurfaceEventType {
-  return type === 'system/message' || type === 'user/message'
-    || type === 'assistant/message' || type === 'tool/result'
-}
-
-const MESSAGE_ROLE_BY_TYPE: Record<SurfaceEventType, Message['role']> = {
-  'system/message': 'system',
-  'user/message': 'user',
-  'assistant/message': 'assistant',
-  'tool/result': 'tool',
-}
-
-/** Validate only the event-specific invariants needed to safely replay a message. */
-function assertMessageEventShape(event: Record<string, unknown>, subject: string): void {
-  const type = event['type']
-  if (!isMessageEventType(type)) return
-  const data = event['data']
-  const record = typeof data === 'object' && data !== null
-    ? data as Record<string, unknown>
-    : undefined
-  const message = type === 'user/message' ? record : record?.['message']
-  if (typeof message !== 'object' || message === null
-    || typeof (message as Record<string, unknown>)['id'] !== 'string'
-    || (message as Record<string, unknown>)['id'] === '') {
-    throw new Error(`${subject} lacks an identified message`)
-  }
-  const messageRecord = message as Record<string, unknown>
-  const expectedRole = MESSAGE_ROLE_BY_TYPE[type]
-  if (messageRecord['role'] !== expectedRole) {
-    throw new Error(`${subject} message must have role "${expectedRole}"`)
-  }
-  const source = messageRecord['source']
-  if (typeof source !== 'object' || source === null
-    || typeof (source as Record<string, unknown>)['kind'] !== 'string'
-    || (source as Record<string, unknown>)['kind'] === '') {
-    throw new Error(`${subject} message has invalid source`)
-  }
-  if (!Array.isArray(messageRecord['content'])) {
-    throw new Error(`${subject} message has invalid content`)
-  }
-  const sourceRecord = source as Record<string, unknown>
-  if (type === 'system/message') {
-    if (sourceRecord['kind'] !== 'system-prompt') {
-      throw new Error(`${subject} message must have system-prompt source`)
-    }
-    return
-  }
-  if (type === 'assistant/message') {
-    if (sourceRecord['kind'] !== 'model' || !hasProviderModel(sourceRecord)) {
-      throw new Error(`${subject} message must have model source`)
-    }
-    return
-  }
-  if (type !== 'tool/result') return
-  if (sourceRecord['kind'] !== 'tool'
-    || typeof sourceRecord['callId'] !== 'string'
-    || sourceRecord['callId'] === '') {
-    throw new Error(`${subject} message must have tool source`)
-  }
-  if (messageRecord['toolCallId'] !== sourceRecord['callId']) {
-    throw new Error(`${subject} message has mismatched tool call ids`)
-  }
-}
-
-/** Whether an unknown value carries the current provider/model pair. */
-function hasProviderModel(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) return false
-  const pair = value as Record<string, unknown>
-  return typeof pair['provider'] === 'string' && pair['provider'].length > 0
-    && typeof pair['model'] === 'string' && pair['model'].length > 0
-}
-
 type SessionCallback = (...args: unknown[]) => unknown
 
 /** Resolve one listener snapshot, including Cordis's internal dispatch checks. */
@@ -361,9 +113,8 @@ const attachments = new WeakMap<Session, SessionEntry | null>()
 /**
  * An event-sourced session: an append-only log of {@link SessionEvent}s.
  *
- * Plain class (not a Service) — create live instances via
- * `ctx.sessions.create()` and detached instances via {@link create}.
- * Seeding with an existing event log replays a session.
+ * Plain class (not a Service) — create empty live instances via
+ * `ctx.sessions.prepare()` / `ctx.sessions.create()`.
  */
 export class Session {
   private log: SessionEvent[] = []
@@ -375,164 +126,25 @@ export class Session {
     return this.surfaceManager
   }
 
-  /**
-   * Detached, deep-frozen creation metadata (format version, cwd, lineage,
-   * and whether inherited seed history exists). Supplied by the store via `ctx.sessions.create()`. When a
-   * `Session` is created without a store-owned header, a minimal header is
-   * synthesized (stamped with the current {@link SESSION_FORMAT_VERSION}) so
-   * `session.header` is always present. Kept out of the event log — it is a
-   * storage concern, not replayable conversation state.
-   */
+  /** Detached creation metadata kept outside the event log. */
   readonly header: SessionHeader
 
-  /** Number of leading events inherited from this Session's seed. */
-  readonly inheritedEventCount: SessionLogOffset
-
-  /** The session identity, derived from its durable header's single copy. */
+  /** The session identity, derived from its header. */
   get id(): SessionId {
     return this.header.id
   }
 
-  /**
-   * The constructor seed length (0 without one), before any marker appended
-   * during construction. Seed events never publish on `session/event`. A
-   * marker appended before the store attaches occupies this seq without
-   * publishing either; otherwise this seq is available for the next append.
-   *
-   * This in-process offset is not persisted. A seed can already contain the
-   * child's inherited marker and synthetic closers, so its child-owned history
-   * starts at {@link inheritedEventCount}, before this offset. A resumed
-   * Session's seed contains its full stored log, while its inherited count
-   * keeps the durable seed cut. Consumers needing complete canonical
-   * history start at seq 0.
-   */
-  readonly firstLiveSeq: SessionLogOffset
-
-  /**
-   * First event produced for this object lifecycle. A seeded session includes its
-   * child-owned seed marker and closers; a restored Session starts after its
-   * complete stored prefix. This in-process capture offset is not persisted.
-   */
-  readonly firstLifecycleSeq: SessionLogOffset
-
-  /**
-   * Create a detached session by validating and snapshotting borrowed seed
-   * events and storage metadata.
-   * @param id - session identity.
-   * @param seed - optional borrowed replay events.
-   * @param header - optional borrowed storage metadata.
-   * @param inheritedEventCount - exact inherited seed prefix length for a seeded header.
-   * @returns a detached session.
-   * @throws when a seed event fails validation.
-   */
-  static create(
-    id: SessionId,
-    seed?: readonly SessionEvent[],
-    header?: SessionHeader,
-    inheritedEventCount?: SessionLogOffset,
-  ): Session {
-    return new Session(id, seed, header, 'snapshot', inheritedEventCount)
+  /** Create a detached empty session. */
+  static create(id: SessionId): Session {
+    return new Session(id)
   }
 
-  /**
-   * Restore a detached session by adopting an independently owned or deeply frozen seed.
-   * Runtime-required event fields, event envelopes, sequence continuity, surface
-   * transitions, and header fields are validated without copying or freezing events.
-   * @param id - restored session identity.
-   * @param seed - independently owned or deeply frozen events.
-   * @param header - independently owned storage metadata.
-   * @param inheritedEventCount - exact inherited seed prefix length decoded from storage.
-   * @param eventState - aliasing state carried from the operation that produced the seed.
-   * @returns a restored detached session.
-   * @throws when a seed event fails validation.
-   */
-  static fromRestore(
-    id: SessionId,
-    seed: readonly SessionEvent[],
-    header: SessionHeader,
-    inheritedEventCount: SessionLogOffset,
-    eventState: SessionSeedEventState,
-  ): Session {
-    return new Session(
-      id,
-      seed,
-      header,
-      eventState,
-      inheritedEventCount,
-    )
-  }
-
-  private constructor(
-    id: SessionId,
-    seed?: readonly SessionEvent[],
-    header?: SessionHeader,
-    mode: 'snapshot' | SessionSeedEventState = 'snapshot',
-    suppliedInheritedEventCount?: SessionLogOffset,
-  ) {
+  private constructor(id: SessionId) {
     this.surfaceManager = new SurfaceManager(this.log, SessionLogOffset(0))
-    const restoredHeader = mode === 'snapshot' ? undefined : validateRestoredSessionHeader(id, header)
-    if (seed !== undefined) {
-      // Validate the seed to the SAME invariants `append` enforces, so a
-      // replay (`ctx.sessions.create(id, { seed })`) cannot construct a
-      // live log that no persistence backend could store: each event's `data`
-      // must be JSON-serializable, and `seq` must be contiguous from 0 (the
-      // `seq = log.length` contract the whole system relies on). Without this,
-      // a bad seed would surface only later as a backend rejection or a silent
-      // divergence between the live log and disk.
-      for (const [index, source] of seed.entries()) {
-        // The seed is a persistence/replay boundary: validate and detach the
-        // complete event in one lossless-JSON pass.
-        const snapshot = mode === 'snapshot' ? snapshotJsonValue(source) : source
-        if (snapshot === undefined) {
-          throw new Error(`seed event at index ${index} is not losslessly JSON-serializable`)
-        }
-        assertSessionEventEnvelope(snapshot, index)
-        if (snapshot.seq !== index) {
-          throw new Error(`seed event at index ${index} has seq ${snapshot.seq} (expected ${index}); seed must be contiguous from 0`)
-        }
-        // A seed is accepted incrementally through the same transition as a
-        // live append and a full-log fold. The candidate is planned before it
-        // enters `log`, so a failure cannot partially mutate the surface.
-        try {
-          this.surfaceManager.validateNext(snapshot)
-        } catch (error: unknown) {
-          throw new Error(`invalid seed event at index ${index}: ${error instanceof Error ? error.message : 'invalid surface metadata'}`)
-        }
-        this.log.push(mode === 'snapshot' ? deepFreeze(snapshot) : snapshot)
-      }
-    }
-    this.firstLiveSeq = SessionLogOffset(this.log.length)
-    this.header = restoredHeader ?? snapshotSessionHeader(id, header)
-    if (this.header.isSeeded && seed === undefined) {
-      throw new Error('seeded session requires an explicit constructor seed')
-    }
-    if (this.header.isSeeded && suppliedInheritedEventCount === undefined) {
-      throw new Error('seeded session requires an inherited event count')
-    }
-    const inheritedEventCount = SessionLogOffset(suppliedInheritedEventCount ?? 0)
-    if (!this.header.isSeeded && inheritedEventCount !== 0) {
-      throw new Error('unseeded session inherited event count must be 0')
-    }
-    if (inheritedEventCount > this.log.length) {
-      throw new Error('session inherited event count exceeds its event log')
-    }
-    const seedMarker = this.log[inheritedEventCount]
-    const markedSeed = seedMarker?.type === 'session/end-seed' && seedMarker.data.inherited === true
-    if (mode === 'snapshot' && this.header.isSeeded && inheritedEventCount !== this.log.length && !markedSeed) {
-      throw new Error('seeded session constructor seed must equal its inherited prefix or mark its inherited cut')
-    }
-    if (markedSeed && this.log.slice(inheritedEventCount + 1).some(event => event.type === 'session/end-seed' && event.data.inherited === true)) {
-      throw new Error('session inherited event count must identify the final inherited marker')
-    }
-    this.inheritedEventCount = inheritedEventCount
-    this.firstLifecycleSeq = mode === 'snapshot' && this.header.isSeeded ? inheritedEventCount : this.firstLiveSeq
-    // A fresh seeded child always owns one tagged marker at its inherited cut,
-    // even when the copied prefix already ends in an ancestor marker. Restore
-    // retains that durable marker and appends only the ordinary resume marker.
-    if (seed !== undefined && mode === 'snapshot' && this.header.isSeeded && !markedSeed) {
-      this.append('session/end-seed', { inherited: true })
-    } else if (seed !== undefined && !(mode === 'snapshot' && this.header.isSeeded) && this.log.at(-1)?.type !== 'session/end-seed') {
-      this.append('session/end-seed', {})
+    this.header = {
+      version: SESSION_FORMAT_VERSION,
+      id,
+      createdAt: Date.now(),
     }
   }
 
@@ -545,15 +157,6 @@ export class Session {
    */
   eventAt(seq: SessionSeq): SessionEvent | undefined {
     return this.log[seq]
-  }
-
-  /**
-   * Whether one existing event position is outside the inherited seed prefix.
-   * @param seq - event position in this Session.
-   * @returns true when the event belongs to this Session rather than its parent.
-   */
-  isOwnSeq(seq: SessionSeq): boolean {
-    return seq >= this.inheritedEventCount && seq < this.seq
   }
 
   /** The next event's sequence number — always the log length (the `seq = log.length` contiguity contract). */
@@ -734,27 +337,19 @@ export class SessionStore extends Service {
 
   /**
    * Create a session owned by the calling fiber: disposing that fiber stops
-   * event notification and removes the session from the store. `options.seed`
-   * populates the session with a copy of those events (replay);
-   * `options.meta` attaches creation metadata (validated absolute `cwd`, seed
-   * and parent lineage, and delegation depth) as the immutable
-   * {@link SessionHeader} (the store fills `version`/`id`/`createdAt`).
+   * event notification and removes the session from the store.
    *
    * For an agent whose session must be torn down IN ORDER with its loop (so the
-   * loop's final events are published before the store attachment ends), do NOT use this
-   * — fold the session lifecycle into the agent's own effect via
-   * {@link prepare} + {@link enter} + {@link announce} (see
-   * `dsh-agent-loop`'s creation transaction).
+   * loop's final events are published before the store attachment ends), do NOT
+   * use this — fold the session lifecycle into the agent's own effect via
+   * {@link prepare} + {@link enter} + {@link announce}.
    *
    * @param id - the session id; omitted, the store mints `session-<n>`.
-   * @param options - seed events and/or creation metadata for the header.
    * @returns the live session, already entered and announced.
-   * @throws if a session with `id` already exists, metadata is not a plain
-   *   lossless-JSON record with valid scalar fields, or `meta.cwd` is a
-   *   non-absolute path (storage backends key directories off it).
+   * @throws if a session with `id` already exists.
    */
-  create(id?: SessionId, options?: CreateSessionOptions): Session {
-    const session = this.prepare(id, options)
+  create(id?: SessionId): Session {
+    const session = this.prepare(id)
     // Single effect owned by the calling fiber. Yield the detach BEFORE
     // announcing so a throwing `session/created` listener rolls the attach back
     // (the generator effect disposes already-yielded disposers on a throw)
@@ -767,25 +362,14 @@ export class SessionStore extends Service {
   }
 
   /**
-   * Build a session WITHOUT entering it into the store — validate the id/cwd and
-   * construct the {@link Session} (with its immutable {@link SessionHeader}).
-   * Pairs with {@link enter} + {@link announce}: a caller that owns a composite
-   * `ctx.effect` (the agent factory) folds the session lifecycle into that ONE
-   * effect so a fiber unload tears the session + agent down as a single ORDERED
-   * chain rather than as racing sibling effects — which would remove the publication hooks
-   * before the driver's closing events commit, dropping them.
+   * Build an empty session without entering it into the store.
+   * Pairs with {@link enter} + {@link announce}.
    *
    * @param id - the session id; omitted, the store mints `session-<n>`.
-   * @param options - seed events and/or creation metadata for the header. With
-   *   `eventState`, every seed event is either independently owned or any
-   *   shared value is deeply frozen; {@link Session.fromRestore} validates and
-   *   adopts those values without copying or freezing them.
    * @returns the store-owned session, not yet entered and read-only until announced.
-   * @throws if a session with `id` already exists, metadata is not a plain
-   *   lossless-JSON record with valid scalar fields, or `meta.cwd` is a
-   *   non-absolute path.
+   * @throws if a session with `id` already exists.
    */
-  prepare(id?: SessionId, options?: PrepareSessionOptions): Session {
+  prepare(id?: SessionId): Session {
     let sessionId: SessionId
     if (id === undefined) {
       do sessionId = brandString<SessionId>(`session-${++this.counter}`)
@@ -794,42 +378,7 @@ export class SessionStore extends Service {
       sessionId = brandString<SessionId>(id)
     }
     if (this.store.has(sessionId)) throw new Error(`session "${sessionId}" already exists`)
-    if (options !== undefined) {
-      const { eventState } = options
-      switch (eventState) {
-        case 'detached':
-        case 'shared-frozen': {
-          const session = Session.fromRestore(
-            sessionId,
-            options.seed,
-            options.meta,
-            options.inheritedEventCount,
-            eventState,
-          )
-          attachments.set(session, null)
-          return session
-        }
-        case undefined:
-          break
-        /* v8 ignore next -- closed-union exhaustiveness guard */
-        default:
-          assertNever(eventState, 'SessionStore.prepare event state')
-      }
-    }
-    const seed = options?.seed
-    const meta = options?.meta
-    const header: SessionHeader = {
-      version: SESSION_FORMAT_VERSION,
-      id: sessionId,
-      createdAt: meta?.createdAt ?? Date.now(),
-      ...meta?.cwd === undefined ? {} : { cwd: meta.cwd },
-      ...meta?.parentSession === undefined ? {} : { parentSession: meta.parentSession },
-      isSeeded: meta?.isSeeded ?? false,
-      ...meta?.origin === undefined ? {} : { origin: meta.origin },
-      ...meta?.delegationDepth === undefined ? {} : { delegationDepth: meta.delegationDepth },
-      ...meta?.agentPreset === undefined ? {} : { agentPreset: meta.agentPreset },
-    }
-    const session = Session.create(sessionId, seed, header, options?.inheritedEventCount)
+    const session = Session.create(sessionId)
     attachments.set(session, null)
     return session
   }
