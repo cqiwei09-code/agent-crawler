@@ -75,12 +75,13 @@ agent-crawler/
 ├── tsconfig.json                  # 单项目 TypeScript 配置
 ├── docs/
 │   ├── cordis-tutorial.md         # Cordis 案例教程：并发与持续爬取
-│   └── module-dependencies.md     # 模块依赖图：import 与运行时调用关系
+│   ├── module-dependencies.md     # 模块依赖图：import 与运行时调用关系
+│   └── product-requirements.md    # 产品需求与验收边界
 ├── src/
 │   ├── main.ts                    # 启动入口：环境变量、插件组合、运行主题或对话
 │   ├── core/
 │   │   ├── scope/
-│   │   │   ├── index.ts           # 作用域注册与事件路由（上游复制）
+│   │   │   ├── index.ts           # 作用域标记读取与事件路由（上游复制）
 │   │   │   └── README.md          # scope 模块说明
 │   │   ├── session/
 │   │   │   ├── index.ts           # ctx.sessions：事件日志与派生历史

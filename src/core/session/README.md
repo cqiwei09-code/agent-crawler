@@ -25,8 +25,8 @@
   `src/core/support/brand.ts`（上游 `@deepseek-ai/dsh-brand` 改为本地
   `../support/brand.ts`）、项目本地 `src/core/support/values.ts`（上游
   `@deepseek-ai/dsh-util-values` 改为本地 `../support/values.ts`）、项目本地
-  `src/core/llm/index.ts`（上游 `@deepseek-ai/dsh-llm` 的消息、工具、调用
-  配置和 Token 类型改为本地协议子集）。
+  `src/core/llm/index.ts`（上游 `@deepseek-ai/dsh-llm` 的消息、工具和 Token
+  类型改为本地协议子集）。
 - 编译依赖已全部满足；`pnpm typecheck` 通过。
 - 未新增 `src/core/brand`，未使用 stub。
 
