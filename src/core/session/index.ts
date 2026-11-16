@@ -20,14 +20,14 @@ import type { Message } from '../llm/index.ts'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
 import type { CreateSessionOptions, EpochHeader, PluginRecord, PluginRecordMap, PluginRecordType, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
 import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
-import type { SessionSurface, SessionMessageProjection } from './surface.ts'
+import type { SessionSurface } from './surface.ts'
 import { foldRequestHeader } from './request-header.ts'
 import { ToolHistoryProjection } from './tool-history.ts'
 import type { ToolHistory } from '../llm/index.ts'
 
 export * from './types.ts'
 export type { AssistantMessage, DeveloperMessage, SystemMessage, ToolResultMessage, UserMessage } from '../llm/index.ts'
-export type { SessionSurface, SessionMessageProjection, SessionMessageProjectionContext } from './surface.ts'
+export type { SessionSurface } from './surface.ts'
 export { deriveEventMessage, isSurfaceEligibleType } from './surface.ts'
 export { canonicalHeader, foldRequestHeader, headerEquals } from './request-header.ts'
 export { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.ts'
@@ -507,7 +507,7 @@ export function pluginRecordOf(event: SessionEvent): PluginRecord | undefined {
  */
 export class Session {
   private log: SessionEvent[] = []
-  /** Single incremental owner of surface acceptance and projection state. */
+  /** Single incremental owner of surface acceptance state. */
   private readonly surfaceManager: SurfaceManager
 
   /** The ordered surface over this session's event log. */
@@ -562,18 +562,16 @@ export class Session {
    * @param seed - optional borrowed replay events.
    * @param header - optional borrowed storage metadata.
    * @param inheritedEventCount - exact inherited seed prefix length for a seeded header.
-   * @param projections - pure interpreters for plugin-owned message changes.
    * @returns a detached session.
-   * @throws when a seed event requires a missing message interpreter or fails validation.
+   * @throws when a seed event fails validation.
    */
   static create(
     id: SessionId,
     seed?: readonly SessionEvent[],
     header?: SessionHeader,
     inheritedEventCount?: SessionLogOffset,
-    projections?: readonly SessionMessageProjection[],
   ): Session {
-    return new Session(id, seed, header, 'snapshot', inheritedEventCount, projections)
+    return new Session(id, seed, header, 'snapshot', inheritedEventCount)
   }
 
   /**
@@ -585,9 +583,8 @@ export class Session {
    * @param header - independently owned storage metadata.
    * @param inheritedEventCount - exact inherited seed prefix length decoded from storage.
    * @param eventState - aliasing state carried from the operation that produced the seed.
-   * @param projections - pure interpreters for plugin-owned message changes.
    * @returns a restored detached session.
-   * @throws when a seed event requires a missing message interpreter or fails validation.
+   * @throws when a seed event fails validation.
    */
   static fromRestore(
     id: SessionId,
@@ -595,7 +592,6 @@ export class Session {
     header: SessionHeader,
     inheritedEventCount: SessionLogOffset,
     eventState: SessionSeedEventState,
-    projections?: readonly SessionMessageProjection[],
   ): Session {
     return new Session(
       id,
@@ -603,7 +599,6 @@ export class Session {
       header,
       eventState,
       inheritedEventCount,
-      projections,
     )
   }
 
@@ -613,9 +608,8 @@ export class Session {
     header?: SessionHeader,
     mode: 'snapshot' | SessionSeedEventState = 'snapshot',
     suppliedInheritedEventCount?: SessionLogOffset,
-    projections: readonly SessionMessageProjection[] = [],
   ) {
-    this.surfaceManager = new SurfaceManager(this.log, SessionLogOffset(0), projections)
+    this.surfaceManager = new SurfaceManager(this.log, SessionLogOffset(0))
     const restoredHeader = mode === 'snapshot' ? undefined : validateRestoredSessionHeader(id, header)
     if (seed !== undefined) {
       // Validate the seed to the SAME invariants `append` enforces, so a
@@ -950,7 +944,7 @@ export class Session {
     return this.toolHistoryProjection.snapshot()
   }
 
-  /** The derived-message cache: frozen projections, extended per unseen node. */
+  /** The derived-message cache: frozen messages, extended per unseen node. */
   private derived: Message[] = []
   /** Surface position (nodes projected) the cache has reached. */
   private derivedNodes = 0
@@ -963,16 +957,14 @@ export class Session {
    * surface is the single source of derived history: every message-producing
    * append records its `surfaceOp`, so a raw event with no marker (a chunk, a
    * turn boundary) is correctly absent, and a compaction `replace` deletes the
-   * shadowed nodes from the derivation. The projection rules are
-   * {@link deriveEventMessage}, with logged message projections applied
-   * without changing node membership or message identity.
+   * shadowed nodes from the derivation. The derivation rules are
+   * {@link deriveEventMessage}.
    *
-   * CACHED: pure tail growth costs O(new nodes); a replacement or message projection
+   * CACHED: pure tail growth costs O(new nodes); a replacement
    * ({@link SessionSurface.contentGeneration}) rebuilds. The returned array is
    * a fresh snapshot per call (later appends never grow an array a caller
    * already holds); the `Message` objects in it are SHARED and **deep-frozen**.
-   * Unchanged content reuses frozen event data; projected blocks are frozen
-   * derived copies. Consumers cannot mutate the log through either form.
+   * Unchanged content reuses frozen event data. Consumers cannot mutate the log.
    * @returns a fresh array of the shared, frozen derived history.
    */
   deriveMessages(): Message[] {
@@ -999,7 +991,7 @@ export class Session {
   }
 
   /**
-   * Project one event with all committed message projections applied.
+   * Project one event into its derived message.
    * The original durable event remains unchanged.
    * @param event - the event to project.
    * @returns the derived message, or null when the event produces none.
