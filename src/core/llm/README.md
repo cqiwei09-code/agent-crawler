@@ -22,10 +22,10 @@
 - `ctx.llm.registerAdapter(adapter)`：注册当前 provider 的单个 `LlmAdapter`。
 - `ctx.llm.complete(request)`：执行一次非流式调用，返回带
   `provider`/`model` 来源的 `AssistantMessage`。
-- `createSystemMessage`、`createUserMessage`、`createAssistantMessage`、
-  `createToolResultMessage`：返回冻结且带新 ID 的消息。
-- 协议类型：`Message`、`ContentBlock`、`ToolSchema`、`TokenUsage`、
-  `FinishReason`、`LlmCallConfig` 等。
+- `createSystemMessage`、`createUserMessage`、`createToolResultMessage`：
+  返回冻结且带新 ID 的消息。
+- 协议类型：`Message`、`ContentBlock`、`ToolCallBlock`、`ToolSchema`、
+  `TokenUsage`、`LlmCallConfig`、`ToolHistory`、`ToolCallId` 等。
 - `llm-deepseek` 插件配置：`{ apiKey?, baseURL? }`。
 
 ## 依赖关系
