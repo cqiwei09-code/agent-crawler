@@ -87,7 +87,7 @@ src/core/session/index.ts
 ├── ./types.ts, ./surface.ts, ./request-header.ts, ./tool-history.ts
 └── src/core/llm/index.ts
 
-src/core/session/{types,repair,request-header,surface,tool-history}.ts
+src/core/session/{types,request-header,surface,tool-history}.ts
 └── src/core/support/*、src/core/llm/index.ts、同目录类型文件
 
 src/core/scope/index.ts      → @deepseek-ai/cordis
