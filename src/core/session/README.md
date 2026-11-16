@@ -15,15 +15,14 @@
 - `tool-history.ts`：从历史事件重建工具定义。
 - `repair.ts`：失败或中断后的 tool-result 修复。
 - `fork.ts`：按事件前缀构建 fork seed。
-- `preparation.ts`：未发布 Session 的生命周期。
 - `known-event-types.ts`：生成的已知事件类型目录。
 
 ## 对外接口
 
 - `ctx.sessions`：`SessionStore`，负责 create/prepare/enter/announce/get/list。
 - `Session`：事件追加、日志读取、消息历史与 surface 派生。
-- `SessionPreparation`、`buildForkSeed`、`foldSurface`、`foldRequestHeader`、
-  `ToolCallRecovery` 等辅助导出。
+- `buildForkSeed`、`foldSurface`、`foldRequestHeader`、`ToolCallRecovery`
+  等辅助导出。
 
 ## 依赖状态
 
