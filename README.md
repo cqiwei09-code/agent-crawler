@@ -101,7 +101,7 @@ agent-crawler/
 │   │   │   ├── runtime.ts         # ctx.llm：适配器注册与非流式 complete
 │   │   │   ├── brand.ts           # LLM 品牌 ID（上游复制）
 │   │   │   ├── message.ts         # 消息类型与不可变构造（上游复制+适配）
-│   │   │   ├── types.ts           # 内容/流块/工具类型（上游复制）
+│   │   │   ├── types.ts           # 内容/结束原因/工具类型（上游复制）
 │   │   │   ├── call-config.ts     # 调用配置与比较（上游复制）
 │   │   │   ├── deepseek.ts        # DeepSeek 适配器插件（自写）
 │   │   │   └── README.md          # llm 模块说明

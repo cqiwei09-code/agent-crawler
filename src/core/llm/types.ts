@@ -1,46 +1,19 @@
 // 来源：deepseek-ai/deepseek-harness packages/llm/llm/src/types.ts
 // 版本：dsh-v0.2.2-rc.1；许可证：MIT
-// 按 session 编译所需复制：消息内容、结束原因、Token、流块、工具声明和工具历史；
+// 按 session 编译所需复制：消息内容、结束原因、Token、工具声明和工具历史；
 // 未复制附件块、Provider/路由元数据、请求参数与 GenerateOptions。
 
 /**
- * Canonical provider-neutral message and streaming vocabulary for the loop,
- * session log, and plugins. Adapters alone translate provider wire messages;
- * mapped interfaces make the content, source, and finish unions extensible.
+ * Canonical provider-neutral message vocabulary for the loop, session log, and
+ * plugins. Adapters alone translate provider wire messages; mapped interfaces
+ * make the content, source, and finish unions extensible.
  */
 
-import type { MessageId, ProviderRequestId, ToolCallId } from './brand.ts'
-
-/** Serializable provider or transport failure facts; policy decides whether they are retryable. */
-export interface LlmFailure {
-  /** Human-readable provider or transport failure. */
-  readonly message: string
-  /** Stable provider-neutral machine-routing code. */
-  readonly code: string
-  /** HTTP status returned by the provider, when available. */
-  readonly status?: number
-  /** Provider-requested delay in milliseconds, when valid and available. */
-  readonly providerRetryAfterMs?: number
-  /** Opaque provider-issued request identifier for diagnostics. */
-  readonly requestId?: ProviderRequestId
-  /**
-   * With code `IMAGE_OFFLOAD_REQUIRED`: how many more of the oldest retained
-   * image occurrences the route needs offloaded before the same request fits
-   * its exact byte accounting. `dsh-compaction-image-offload` records the
-   * selected occurrences in an `image/offload` event and retries the step.
-   */
-  readonly offloadImages?: number
-}
+import type { MessageId, ToolCallId } from './brand.ts'
 
 /** Plain text visible to the end user. */
 export interface TextBlock {
   type: 'text'
-  text: string
-}
-
-/** Reasoning / thinking content, distinct from visible text. */
-export interface ReasoningBlock {
-  type: 'reasoning'
   text: string
 }
 
@@ -81,7 +54,6 @@ export interface ToolRemovalBlock {
  */
 export interface ContentBlockMap {
   'text': TextBlock
-  'reasoning': ReasoningBlock
   'tool-call': ToolCallBlock
   'tool-addition': ToolAdditionBlock
   'tool-removal': ToolRemovalBlock
@@ -100,8 +72,6 @@ export interface FinishReasonMap {
   'stop': { kind: 'stop' }
   'tool-calls': { kind: 'tool-calls' }
   'max-tokens': { kind: 'max-tokens' }
-  'aborted': { kind: 'aborted'; failure: LlmFailure }
-  'error': { kind: 'error'; failure: LlmFailure }
 }
 
 /** Any known finish reason, derived from {@link FinishReasonMap}; switch on `kind` and fall through unknowns (merge-extensible). */
@@ -133,49 +103,6 @@ export interface TokenUsage {
 
 /** Declared mid-conversation system prompt handling. */
 export type SystemPromptUpdate = 'in-history'
-
-/**
- * Adapter-private lossless-JSON state for replaying a successful response,
- * carried by a terminal `finish` chunk and stored on the assembled assistant
- * message's model source. Both halves stay opaque to the harness; only the
- * split is shared vocabulary, so assembly can keep stored metadata aligned
- * with stored content without reading either half.
- */
-export interface ReplayEnvelope {
-  /** Response-level adapter-private metadata (ids, native stop reason). */
-  response: unknown
-  /**
-   * Per-block adapter-private metadata, one entry per emitted block in
-   * first-seen stream order. When assembly drops a block it drops the entry at
-   * the same position; entries whose length does not match the emitted block
-   * count discard the whole envelope. An adapter whose metadata is independent
-   * of block structure omits this field and the envelope passes through
-   * assembly unchanged.
-   */
-  blocks?: readonly unknown[]
-}
-
-/**
- * Raw streaming protocol emitted by adapters.
- * Block indexes correlate interleaved deltas, and `block-end` carries the
- * assembled block. Adapters emit usage before the terminal finish and nothing
- * afterward; tool arguments remain raw JSON strings. An adapter implementation
- * may throw, but `LlmRuntime.stream()` normalizes that failure to a terminal
- * `error` or `aborted` finish before exposing it to consumers.
- */
-export type StreamChunk =
-  | { type: 'block-start'; index: number; blockType: ContentBlockType }
-  | { type: 'text-delta'; index: number; text: string }
-  | { type: 'reasoning-delta'; index: number; text: string }
-  | { type: 'tool-call-delta'; index: number; id: ToolCallId; name?: string; argumentsDelta: string }
-  | { type: 'block-end'; index: number; block: ContentBlock }
-  | { type: 'usage'; usage: TokenUsage }
-  | {
-    type: 'finish'
-    reason: FinishReason
-    /** Replay metadata for a successful response; see {@link ReplayEnvelope}. */
-    replayState?: ReplayEnvelope
-  }
 
 /**
  * JSON-schema description of a tool, as sent to the model.
