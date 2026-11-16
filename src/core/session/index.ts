@@ -1019,29 +1019,6 @@ export class Session {
 export class SessionStore extends Service {
   private store = new Map<SessionId, SessionEntry>()
   private counter = 0
-  private readonly projections: SessionMessageProjection[] = []
-
-  /** Borrowed definitions for detached replay; contributions live until their registering fibers unload. */
-  get messageProjections(): readonly SessionMessageProjection[] {
-    return this.projections
-  }
-
-  /**
-   * Register one event interpreter for live creation and restore.
-   * Disposing the contribution makes sessions that used it refuse further derivation.
-   * @param projection - pure definition owned by the event's plugin.
-   * @returns the fiber-owned disposer.
-   * @throws when another definition already owns this event type.
-   */
-  registerMessageProjection(projection: SessionMessageProjection): () => Promise<void> {
-    if (this.projections.some(item => item.type === projection.type)) {
-      throw new Error(`session message projection "${projection.type}" is already registered`)
-    }
-    return this.ctx.effect(() => {
-      this.projections.push(projection)
-      return () => { this.projections.splice(this.projections.indexOf(projection), 1) }
-    }, 'sessions.registerMessageProjection()')
-  }
 
   constructor(ctx: Context) {
     super(ctx, 'sessions')
@@ -1120,7 +1097,6 @@ export class SessionStore extends Service {
             options.meta,
             options.inheritedEventCount,
             eventState,
-            this.projections,
           )
           attachments.set(session, null)
           return session
@@ -1145,7 +1121,7 @@ export class SessionStore extends Service {
       ...meta?.delegationDepth === undefined ? {} : { delegationDepth: meta.delegationDepth },
       ...meta?.agentPreset === undefined ? {} : { agentPreset: meta.agentPreset },
     }
-    const session = Session.create(sessionId, seed, header, options?.inheritedEventCount, this.projections)
+    const session = Session.create(sessionId, seed, header, options?.inheritedEventCount)
     attachments.set(session, null)
     return session
   }
@@ -1269,38 +1245,6 @@ export class SessionStore extends Service {
     } catch (error: unknown) {
       this.ctx.logger.warn(`session "${entry.id}": session/disposed dispatch threw: ${String(error)}`)
     }
-  }
-
-  /**
-   * Dispatch the awaited `session/flush` durability checkpoint for `session`,
-   * with the carrier captured at {@link enter}. THE flush entry point: the
-   * store owns the carrier, so callers (the checkpoint policy's per-request
-   * barrier, goal-round-driver's idle checkpoint, teardown drains, and consumers
-   * that flush themselves before reading storage) must come through here
-   * rather than dispatch a raw `ctx.parallel('session/flush', …)` — one owner
-   * and one spelling.
-   * @param session - the session whose buffered events must reach durable storage.
-   * @returns whether at least one durability listener participated, after every
-   *   listener has settled successfully.
-   * @throws the first registered listener failure after every listener settles.
-   */
-  async flush(session: Session): Promise<boolean> {
-    const { carrier } = this.liveEntryFor(session)
-    const callbackArgs: unknown[] = [session]
-    const callbacks = collectSessionCallbacks(this.ctx, [carrier, 'session/flush', session])
-    const results = await Promise.allSettled(callbacks.map((callback) => {
-      try {
-        return callback(...callbackArgs)
-      } catch (error: unknown) {
-        // Preserve the listener's exact rejection value; flush is a caller-owned
-        // failure boundary, and Cordis listeners may throw arbitrary values.
-        // oxlint-disable-next-line typescript/prefer-promise-reject-errors
-        return Promise.reject(error)
-      }
-    }))
-    const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-    if (failure !== undefined) throw failure.reason
-    return callbacks.length > 0
   }
 
   /** Return the exact live entry; detached/prepared objects reject. */
