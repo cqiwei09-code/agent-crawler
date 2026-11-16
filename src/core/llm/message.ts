@@ -11,18 +11,12 @@ import { deepFreeze } from '../support/values.ts'
 import type { MessageId, ToolCallId } from './brand.ts'
 import type { ContentBlock } from './types.ts'
 
-/** Provider/model identity and adapter-private replay data for an assistant message. */
+/** Provider/model identity for an assistant message. */
 export interface AssistantProviderMetadata {
   /** Provider route that produced the message. */
   provider: string
   /** Provider model id that produced the message. */
   model: string
-  /**
-   * Lossless-JSON adapter state needed to replay the provider response.
-   * `LlmRuntime` exposes it to a target adapter only when that adapter instance
-   * currently owns both this historical provider and the target provider.
-   */
-  replayState?: unknown
 }
 
 /** Required source of an assistant message produced by a routed model. */
@@ -121,19 +115,9 @@ export type Message = MessageRoleMap[keyof MessageRoleMap]
 type NewMessage = {
   [Role in keyof MessageRoleMap]: Omit<MessageRoleMap[Role], 'id'>
 }[keyof MessageRoleMap]
-type NewDeveloperMessage = Omit<DeveloperMessage, 'id' | 'role'>
 type NewUserMessage = Omit<UserMessage, 'id' | 'role'>
 type NewAssistantMessage = Omit<AssistantMessage, 'id' | 'role' | 'source'> & {
   readonly source: Omit<ModelMessageSource, 'kind'> & { readonly kind?: never }
-}
-
-/**
- * Detach and deep-freeze a message whose identity already exists.
- * @param message - complete message, including its stable identity.
- * @returns an immutable snapshot that preserves the identity.
- */
-export function freezeMessage<T extends Message>(message: T): T {
-  return deepFreeze(structuredClone(message))
 }
 
 /**
@@ -148,17 +132,6 @@ export function createMessage<T extends NewMessage>(
     ...input,
     id: brandString<MessageId>(randomUUID()),
   }))
-}
-
-/**
- * Create an identified, immutable developer message.
- * @param input - content and producer source for the new message.
- * @returns a detached developer message with a fresh identity.
- */
-export function createDeveloperMessage<T extends NewDeveloperMessage>(
-  input: T & { readonly id?: never; readonly role?: never },
-): T & Pick<DeveloperMessage, 'id' | 'role'> {
-  return createMessage({ ...input, role: 'developer' })
 }
 
 /**
@@ -177,7 +150,7 @@ export function createUserMessage<T extends NewUserMessage>(
 
 /**
  * Create one identified model-produced assistant message and freeze it before publication.
- * @param input - complete content plus the provider, model, and optional replay state for a new assistant message.
+ * @param input - complete content plus the provider and model for a new assistant message.
  * @returns an immutable assistant message with fixed role/source tags and a fresh stable identity.
  */
 export function createAssistantMessage(
