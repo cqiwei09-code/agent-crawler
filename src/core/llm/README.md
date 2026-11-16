@@ -25,7 +25,7 @@
 - `createSystemMessage`、`createUserMessage`、`createToolResultMessage`：
   返回冻结且带新 ID 的消息。
 - 协议类型：`Message`、`ContentBlock`、`ToolCallBlock`、`ToolSchema`、
-  `TokenUsage`、`LlmCallConfig`、`ToolHistory`、`ToolCallId` 等。
+  `TokenUsage`、`LlmCallConfig`、`ToolCallId` 等。
 - `llm-deepseek` 插件配置：`{ apiKey?, baseURL? }`。
 
 ## 依赖关系

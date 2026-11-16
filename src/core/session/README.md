@@ -12,7 +12,6 @@
 - `types.ts`：Session/事件/ID/请求头等公共类型与 Cordis 模块增强。
 - `surface.ts`：从事件日志折叠出消息序列。
 - `request-header.ts`：重建请求头并比较 header。
-- `tool-history.ts`：从历史事件重建工具定义。
 - `known-event-types.ts`：生成的已知事件类型目录。
 
 ## 对外接口

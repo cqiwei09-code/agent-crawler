@@ -23,6 +23,5 @@ export type {
   SystemPromptUpdate,
   TokenUsage,
   ToolCallBlock,
-  ToolHistory,
   ToolSchema,
 } from './types.ts'

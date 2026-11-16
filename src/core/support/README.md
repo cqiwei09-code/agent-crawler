@@ -28,7 +28,7 @@
 - `values.ts` 无 import、无外部运行时依赖；仅使用 JavaScript 内置对象。
 - `src/core/session/{index,types}.ts` 已改为 import 本地
   `../support/brand.ts`。
-- `src/core/session/{index,tool-history,types}.ts` 已改为 import 本地
+- `src/core/session/{index,types}.ts` 已改为 import 本地
   `../support/values.ts`。
 - session 使用的 `dsh-llm` 协议子集已放到 `src/core/llm/`，不在本目录处理。
 

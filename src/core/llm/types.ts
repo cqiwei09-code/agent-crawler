@@ -1,6 +1,6 @@
 // 来源：deepseek-ai/deepseek-harness packages/llm/llm/src/types.ts
 // 版本：dsh-v0.2.2-rc.1；许可证：MIT
-// 按 session 编译所需复制：消息内容、结束原因、Token、工具声明和工具历史；
+// 按 session 编译所需复制：消息内容、结束原因、Token 和工具声明；
 // 未复制附件块、Provider/路由元数据、请求参数与 GenerateOptions。
 
 /**
@@ -9,7 +9,7 @@
  * make the content, source, and finish unions extensible.
  */
 
-import type { MessageId, ToolCallId } from './brand.ts'
+import type { ToolCallId } from './brand.ts'
 
 /** Plain text visible to the end user. */
 export interface TextBlock {
@@ -122,17 +122,4 @@ export interface ToolSchema {
   description: string
   /** JSON Schema object for the arguments. */
   parameters: Record<string, unknown>
-}
-
-/** Logged tool declarations and update identities since the last declaration reset. */
-export interface ToolHistory {
-  /** Complete active declarations at the start of this history. */
-  readonly tools: readonly ToolSchema[]
-  /** Ordered developer messages, with additions resolved from their historical headers. */
-  readonly updates: readonly {
-    /** Identity used to locate this update in the derived request history. */
-    readonly messageId: MessageId
-    /** Added definitions resolved from the event's referenced request header. */
-    readonly additions: readonly ToolSchema[]
-  }[]
 }

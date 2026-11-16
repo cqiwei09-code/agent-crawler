@@ -22,8 +22,6 @@ import type { CreateSessionOptions, EpochHeader, PluginRecord, PluginRecordMap, 
 import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
 import type { SessionSurface } from './surface.ts'
 import { foldRequestHeader } from './request-header.ts'
-import { ToolHistoryProjection } from './tool-history.ts'
-import type { ToolHistory } from '../llm/index.ts'
 
 export * from './types.ts'
 export type { AssistantMessage, DeveloperMessage, SystemMessage, ToolResultMessage, UserMessage } from '../llm/index.ts'
@@ -926,22 +924,6 @@ export class Session {
       this.contextFoldSeq = this.log.length
     }
     return this.contextFold
-  }
-
-  /** Cached historical tool definitions and updates for request projection. */
-  private readonly toolHistoryProjection = new ToolHistoryProjection()
-  /** Index of the next committed event not yet consumed by the tool-history fold. */
-  private toolHistorySeq = 0
-
-  /**
-   * Fold unseen committed events into capability-independent tool history.
-   * Initial access reconstructs inherited history; later reads consume only new events.
-   * @returns an immutable snapshot for LLM request projection, including historical addition definitions.
-   */
-  toolHistory(): ToolHistory {
-    for (const event of this.log.slice(this.toolHistorySeq)) this.toolHistoryProjection.apply(event)
-    this.toolHistorySeq = this.log.length
-    return this.toolHistoryProjection.snapshot()
   }
 
   /** The derived-message cache: frozen messages, extended per unseen node. */
