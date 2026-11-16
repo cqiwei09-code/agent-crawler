@@ -19,7 +19,6 @@ import type {
   SessionEvent,
   SessionEventType,
   SessionSeqCursor,
-  SurfaceEvent,
   SurfaceOp,
 } from './types.ts'
 
@@ -69,53 +68,12 @@ export function isSurfaceEligibleType(type: string): boolean {
 }
 
 /**
- * Narrow an event to a surface-eligible event carrying its required marker.
- * @param event - event to test.
- * @returns true when both the type and marker identify a surface event.
- */
-export function isSurfaceEvent(event: SessionEvent): event is SurfaceEvent {
-  if (!SURFACE_EVENT_TYPES.has(event.type)) return false
-  const candidate: { surfaceOp?: unknown } = event
-  return candidate.surfaceOp !== undefined
-}
-
-/**
- * Narrow an event to an append-origin surface event: one that entered the
- * surface at its own log position and was never itself a replacement copy.
- *
- * The model-visible surface deliberately shadows replaced ranges, so it is the
- * wrong source for a human transcript — a landed replacement would erase
- * conversation the user already saw. Append-origin events are that transcript's
- * durable source material; replacement copies stay model-only.
- * @param event - event to test.
- * @returns true when the event appended to the surface tail.
- */
-export function isAppendSurfaceEvent(
-  event: SessionEvent,
-): event is SurfaceEvent & { surfaceOp: 'append' } {
-  return isSurfaceEvent(event) && event.surfaceOp === 'append'
-}
-
-/**
- * Narrow an event to a surface replacement: a node that shadowed an existing
- * surface range instead of appending to the tail. The counterpart of
- * {@link isAppendSurfaceEvent} over the two {@link SurfaceOp} variants.
- * @param event - event to test.
- * @returns true when the event replaced a surface range.
- */
-export function isReplacementSurfaceEvent(
-  event: SessionEvent,
-): event is SurfaceEvent & { surfaceOp: Extract<SurfaceOp, { op: 'replace' }> } {
-  return isSurfaceEvent(event) && event.surfaceOp !== 'append'
-}
-
-/**
  * Project a single event into the LLM message it derives to, or null when it
  * produces none — a non-surface event (attempt, boundary, log-only record) or an
  * empty-content system, developer, or assistant message. A caller
- * reconstructing model input supplies the same prefix's `projectedMessages`
- * from {@link foldSurface}; without that map this function reads original
- * event content. Session instance methods apply the live projection. Messages
+ * reconstructing model input supplies the same prefix's `projectedMessages`;
+ * without that map this function reads original event content. Session
+ * instance methods apply the live projection. Messages
  * are immutable and unchanged content retains its durable identity.
  * @param event - the event to project.
  * @param projectedMessages - message projections from the same log prefix's surface fold.
@@ -224,7 +182,7 @@ export function validateSessionEventData(
 }
 
 /** One replacement operation observed while folding a session surface. */
-export interface SurfaceFoldReplacement {
+interface SurfaceFoldReplacement {
   /** Seq of the event that replaced the prior surface range. */
   seq: SessionSeq
   /** Declared inclusive start seq of the replaced surface range. */
@@ -233,16 +191,6 @@ export interface SurfaceFoldReplacement {
   end: SessionSeq
   /** Actual surface entries removed by the operation, in surface order. */
   shadowedSeqs: SessionSeq[]
-}
-
-/** Complete result of replaying the surface operations in a session log. */
-export interface SurfaceFoldResult {
-  /** Current surface event sequences in model-visible order. */
-  nodes: SessionSeq[]
-  /** Replacement operations in event order. */
-  replacements: SurfaceFoldReplacement[]
-  /** Immutable projected messages, keyed by their original event sequences. */
-  projectedMessages: ReadonlyMap<SessionSeq, Message>
 }
 
 /** Readonly live projection of the message-producing session events. */
@@ -586,30 +534,6 @@ function applySurfacePlan(
     end: plan.end,
     shadowedSeqs: plan.shadowedSeqs,
   }
-}
-
-/**
- * Replay a complete session log through the canonical surface fold.
- * @param events - session events in contiguous seq order.
- * @param projections - pure interpreters for plugin-owned message changes; required definitions must be supplied.
- * @returns detached current sequences and replacement history.
- * @throws when an interpreter is missing or an event violates its projection, surface metadata, source attribution, or replacement rules.
- */
-export function foldSurface(events: readonly SessionEvent[], projections: readonly SessionMessageProjection[] = []): SurfaceFoldResult {
-  const state = createFoldState()
-  const replacements: SurfaceFoldReplacement[] = []
-  for (const [index, event] of events.entries()) {
-    const replacement = applySurfaceEvent(
-      state,
-      event,
-      SessionSeq(index),
-      events,
-      SessionLogOffset(0),
-      projections,
-    )
-    if (replacement !== undefined) replacements.push(replacement)
-  }
-  return { nodes: [...state.nodes], replacements, projectedMessages: new Map(state.projectedMessages) }
 }
 
 /** Incremental ordered surface view and append-boundary validator. */

@@ -19,7 +19,7 @@
 
 - `ctx.sessions`：`SessionStore`，负责 create/prepare/enter/announce/get/list。
 - `Session`：事件追加、日志读取、消息历史与 surface 派生。
-- `foldSurface`、`foldRequestHeader` 等辅助导出。
+- `foldRequestHeader` 等辅助导出。
 
 ## 依赖状态
 
