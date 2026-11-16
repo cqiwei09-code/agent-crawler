@@ -55,7 +55,7 @@ CLI 会自动读取工作目录下的 `.env`。
 | `src/core/agent` | `AgentService` / `ctx.agent`：保存路由并委托 `ctx.agentLoop` | `packages/core/agent/src/index.ts` |
 | `src/core/agent-loop` | `ctx.agentLoop`：非流式模型 → 工具 → 结果回写循环，并写 session 事件 | `packages/core/agent-loop/src/agent.ts` |
 | `src/core/llm` | `ctx.llm`、协议类型与消息构造；`deepseek.ts` 是自写非流式适配器插件 | `packages/llm/llm/src/{brand,message,types,call-config}.ts`；适配器为自写 |
-| `src/core/system-prompt` | `ctx.systemPrompt`：有序文本段注册与渲染，默认爬虫提示词 | `packages/core/system-prompt/src/index.ts` |
+| `src/core/system-prompt` | `ctx.systemPrompt`：固定爬虫提示词与渲染 | `packages/core/system-prompt/src/index.ts` |
 | `src/core/tools` | `ctx.tools`：工具注册、声明投影和执行 | `packages/core/tools/src/index.ts` |
 | `src/tools` | 具体工具插件；服务商调用留在工具内部 | 上游具体的工具包，不在 core |
 | `src/main.ts` | Cordis 组合根：加载插件并处理 CLI 输入输出 | 上游宿主/入口的组合方式 |
@@ -106,7 +106,7 @@ agent-crawler/
 │   │   │   ├── deepseek.ts        # DeepSeek 适配器插件（自写）
 │   │   │   └── README.md          # llm 模块说明
 │   │   ├── system-prompt/
-│   │   │   ├── index.ts           # ctx.systemPrompt：文本段注册与渲染
+│   │   │   ├── index.ts           # ctx.systemPrompt：固定提示词渲染
 │   │   │   └── README.md          # system-prompt 模块说明
 │   │   └── tools/
 │   │       ├── registry.ts        # ctx.tools：注册、schema、执行
