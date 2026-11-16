@@ -52,14 +52,9 @@ export class ToolRegistry extends Service {
     }
   }
 
-  /** Registered tools in registration order. */
-  list(): ToolDefinition[] {
-    return [...this.definitions.values()]
-  }
-
   /** Provider-neutral tool declarations for the next model request. */
   schemas(): ToolSchema[] {
-    return this.list().map((tool) => ({
+    return [...this.definitions.values()].map((tool) => ({
       name: tool.name,
       description: tool.description,
       parameters: tool.parameters,
