@@ -95,8 +95,6 @@ function toWireMessage(message: Message): WireMessage {
     case 'system':
     case 'user':
       return { role: message.role, content: textOf(message.content) }
-    case 'developer':
-      throw new Error('DeepSeek adapter does not support developer messages')
     case 'assistant': {
       const calls = message.content.filter(
         (block): block is ToolCallBlock => block.type === 'tool-call',

@@ -12,7 +12,7 @@
  * @module @deepseek-ai/dsh-session/surface
  */
 
-import type { Message, ToolSchema } from '../llm/index.ts'
+import type { Message } from '../llm/index.ts'
 import { SessionLogOffset, SessionSeq } from './types.ts'
 import { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.ts'
 import type {
@@ -24,7 +24,6 @@ import type {
 /** Runtime counterpart of the message-producing event union. */
 const SURFACE_EVENT_TYPES = new Set<string>([
   'system/message',
-  'developer/message',
   'user/message',
   'assistant/message',
   'tool/result',
@@ -42,8 +41,8 @@ export function isSurfaceEligibleType(type: string): boolean {
 /**
  * Project a single event into the LLM message it derives to, or null when it
  * produces none — a non-surface event (attempt, boundary, log-only record) or an
- * empty-content system, developer, or assistant message. Messages are immutable
- * and unchanged content retains its durable identity.
+ * empty-content system or assistant message. Messages are immutable and
+ * unchanged content retains its durable identity.
  * @param event - the event to project.
  * @returns the derived message, or null when the event produces none.
  */
@@ -57,11 +56,10 @@ export function deriveEventMessage(event: SessionEvent): Message | null {
     case 'user/message': {
       return event.data
     }
-    // Empty system and developer nodes retain their surface positions without
-    // adding wire messages. An empty assistant event hosts a max-tokens step's
-    // usage and must not inject a content-less turn into the provider transcript.
+    // Empty system nodes retain their surface positions without adding wire
+    // messages. An empty assistant event hosts a max-tokens step's usage and
+    // must not inject a content-less turn into the provider transcript.
     case 'system/message':
-    case 'developer/message':
     case 'assistant/message': {
       if (event.data.message.content.length === 0) return null
       return event.data.message
@@ -82,46 +80,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Reject noncanonical request-header fields, developer roles/content, and contradictory tool failure metadata.
+ * Reject noncanonical request-header fields and contradictory tool failure metadata.
  * This does not validate complete event payloads.
  * @param event - event whose locally related payload fields are inspected.
  * @param subject - event location to include in validation errors.
- * @throws when request-header fields, developer roles/content, or tool failure metadata are invalid.
+ * @throws when request-header fields or tool failure metadata are invalid.
  */
 export function validateSessionEventData(
   event: Pick<SessionEvent, 'type' | 'data'>,
   subject: string,
 ): void {
   const data: unknown = event.data
-  if (SURFACE_EVENT_TYPES.has(event.type) && isRecord(data)) {
-    const message = event.type === 'user/message' ? data : data['message']
-    if (isRecord(message)) {
-      if ((event.type === 'developer/message') !== (message['role'] === 'developer')) {
-        throw new Error(`${subject} developer/message and developer role must occur together`)
-      }
-      if (message['role'] !== 'developer' && Array.isArray(message['content'])
-        && message['content'].some((block: unknown) => isRecord(block)
-          && (block['type'] === 'tool-addition' || block['type'] === 'tool-removal'))) {
-        throw new Error(`${subject} tool-change blocks require developer role`)
-      }
-      if (event.type === 'developer/message' && Array.isArray(message['content'])) {
-        let hasAdditions = false
-        for (const block of message['content']) {
-          if (!isRecord(block) || (block['type'] !== 'tool-addition' && block['type'] !== 'tool-removal')) continue
-          if (typeof block['toolName'] !== 'string' || block['toolName'].length === 0) {
-            throw new Error(`${subject} ${block['type']} requires a nonempty toolName`)
-          }
-          if (block['type'] === 'tool-addition') {
-            hasAdditions = true
-            if (Object.hasOwn(block, 'tool')) throw new Error(`${subject} tool-addition must omit inline tool definitions`)
-          }
-        }
-        if (hasAdditions ? !isEventSeq(data['headerSeq']) : Object.hasOwn(data, 'headerSeq')) {
-          throw new Error(`${subject} requires headerSeq exactly when tool additions are present`)
-        }
-      }
-    }
-  }
   if (event.type === 'request/header') {
     if (!isRecord(data)) throw new Error(`${subject} data must be an object`)
     const header = data['header']
@@ -276,36 +245,6 @@ function assertSourceEventReferences(
   }
 }
 
-/** Resolve tool additions against their immutable historical request header. */
-function assertDeveloperHeader(
-  event: SessionEvent,
-  events: readonly SessionEvent[],
-  baseSeq: SessionLogOffset,
-): void {
-  if (event.type !== 'developer/message') return
-  validateSessionEventData(event, `developer/message at seq ${event.seq}`)
-  if (event.data.headerSeq === undefined) return
-  const headerSeq = event.data.headerSeq
-  const headerEvent = events[headerSeq - baseSeq]
-  if (headerSeq >= event.seq || headerEvent?.type !== 'request/header') {
-    throw new Error('developer/message headerSeq must reference an earlier request/header')
-  }
-  for (const block of event.data.message.content) {
-    if (block.type !== 'tool-addition') continue
-    const definitions = headerEvent.data.header.tools?.filter(tool => tool.name === block.toolName) ?? []
-    if (definitions.length !== 1) {
-      throw new Error(`developer/message tool-addition "${block.toolName}" must name exactly one tool in headerSeq ${headerSeq}`)
-    }
-    const definition = definitions[0] as ToolSchema
-    if (typeof definition.description !== 'string' || !isRecord(definition.parameters)) {
-      throw new Error(`developer/message tool-addition "${block.toolName}" requires a complete tool definition in headerSeq ${headerSeq}`)
-    }
-    if (Object.hasOwn(definition, 'deferLoading') && definition.deferLoading !== true) {
-      throw new Error('developer/message referenced tool deferLoading must be true when present')
-    }
-  }
-}
-
 /**
  * Validate one event's surface metadata without checking membership in a log or surface.
  * @param event - event whose marker and source sequence values are inspected.
@@ -430,7 +369,6 @@ function planSurfaceEvent(
     throw new Error(`session event seq ${event.seq} is not contiguous; expected ${expectedSeq}`)
   }
   const surfaceOp = validateSurfaceMetadata(event)
-  assertDeveloperHeader(event, events, baseSeq)
   if (surfaceOp === undefined) return
   if (surfaceOp === 'append') {
     return { kind: 'append', seq: event.seq }

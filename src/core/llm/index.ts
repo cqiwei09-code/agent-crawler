@@ -11,7 +11,6 @@ export {
 } from './message.ts'
 export type {
   AssistantMessage,
-  DeveloperMessage,
   Message,
   SystemMessage,
   ToolResultMessage,

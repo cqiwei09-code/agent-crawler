@@ -27,36 +27,15 @@ export interface ToolCallBlock {
   arguments: string
 }
 
-/** Activates a tool definition from the developer event's referenced request header. */
-export interface ToolAdditionBlock {
-  type: 'tool-addition'
-  /** Name of exactly one tool in the referenced historical header. */
-  toolName: string
-  /**
-   * Reserved against inline definitions; the historical request header owns the schema.
-   * @persistenceReserved
-   */
-  tool?: never
-}
-
-/** Records the dynamic removal of a tool identified by its session-local name. */
-export interface ToolRemovalBlock {
-  type: 'tool-removal'
-  toolName: string
-}
-
 /**
  * Merge-extensible content blocks keyed by `type`. New core blocks must land
- * with adapter, UI, and compaction support. Tool-change blocks belong to
- * developer messages; `projectToolUpdates` selects what each route receives.
+ * with adapter, UI, and compaction support.
  *
- * 本项目仅复制 session 会投影的块；上游的 image/file 块依赖附件模块，暂不纳入。
+ * 本项目仅复制当前闭环使用的块；上游的 image/file 块依赖附件模块，暂不纳入。
  */
 export interface ContentBlockMap {
   'text': TextBlock
   'tool-call': ToolCallBlock
-  'tool-addition': ToolAdditionBlock
-  'tool-removal': ToolRemovalBlock
 }
 
 /** The block `type` tag vocabulary; widens as plugins add entries to {@link ContentBlockMap}. */
@@ -112,12 +91,6 @@ export type SystemPromptUpdate = 'in-history'
  * it from this package.
  */
 export interface ToolSchema {
-  /**
-   * Requests deferred loading of the tool definition into model context,
-   * independently of whether a tool-addition block records the tool.
-   * Uses Anthropic's defer_loading terminology.
-   */
-  deferLoading?: true
   name: string
   description: string
   /** JSON Schema object for the arguments. */

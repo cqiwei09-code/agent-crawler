@@ -59,7 +59,7 @@ interface MessageBase {
   /** Exact model-facing blocks. */
   readonly content: readonly ContentBlock[]
   /** Required source fields supplied by the producer.
-   * @persistenceSource user developer
+   * @persistenceSource user
    */
   readonly source: MessageSource
 }
@@ -68,11 +68,6 @@ interface MessageBase {
 export interface SystemMessage extends MessageBase {
   readonly role: 'system'
   readonly source: MessageSourceMap['system-prompt']
-}
-
-/** Incremental agent session changes in conversation order, currently tool additions and removals. */
-export interface DeveloperMessage extends MessageBase {
-  readonly role: 'developer'
 }
 
 /** A user-role specialization of the shared message representation. */
@@ -103,7 +98,6 @@ export interface ToolResultMessage extends MessageBase {
  */
 export interface MessageRoleMap {
   system: SystemMessage
-  developer: DeveloperMessage
   user: UserMessage
   assistant: AssistantMessage
   tool: ToolResultMessage
