@@ -4,8 +4,7 @@
 
 /**
  * Event-sourced session service: append-only session log, in-memory store, and
- * the derived LLM message history. Persistence is a plugin concern (subscribe
- * to `session/event`, drain on `session/flush`).
+ * the derived LLM message history.
  *
  * @module @deepseek-ai/dsh-session
  */
@@ -67,14 +66,6 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'session/event'(this: Scoped<Session>, session: Session, event: SessionEvent): void
-    /**
-     * Awaited parallel durability checkpoint: every listener runs and the
-     * caller awaits all of them, with no waterfall veto. Scope-filtered dispatch
-     * (`@deepseek-ai/dsh-scope`) reuses the session's owner scope.
-     * @param session - the session whose buffered events must reach durable storage.
-     * @mode parallel
-     */
-    'session/flush'(this: Scoped<Session>, session: Session): Promise<void> | void
   }
 }
 
