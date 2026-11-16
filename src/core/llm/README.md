@@ -15,7 +15,7 @@
 - `message.ts`：消息角色、来源、`Message` 类型和构造/冻结函数。
 - `types.ts`：内容块、结束原因、Token 用量、工具声明和工具历史类型。
 - `call-config.ts`：`LlmCallConfig`、适配器默认值和比较函数。
-- `brand.ts`：消息、工具调用、请求等品牌 ID。
+- `brand.ts`：消息、工具调用和 reasoning effort 品牌 ID。
 
 ## 对外接口
 
