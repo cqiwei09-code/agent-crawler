@@ -16,7 +16,6 @@
 - `repair.ts`：失败或中断后的 tool-result 修复。
 - `fork.ts`：按事件前缀构建 fork seed。
 - `preparation.ts`：未发布 Session 的生命周期。
-- `seq-ranges.ts`：JSONL 序列号区间编码。
 - `known-event-types.ts`：生成的已知事件类型目录。
 
 ## 对外接口
