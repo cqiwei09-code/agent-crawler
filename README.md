@@ -119,7 +119,6 @@ agent-crawler/
 │       └── web-search.ts          # web_search（Tavily）
 ├── test/
 │   ├── agent-loop.test.ts         # mock 适配器验证最小闭环
-│   ├── baidu.html                 # 实测抓取的百度 HTML
 │   └── web-fetch.test.ts          # web_fetch 的本地与实时测试
 ├── lib/                           # tsc 生成目录（ignored）
 └── node_modules/                  # pnpm 依赖目录（ignored）
