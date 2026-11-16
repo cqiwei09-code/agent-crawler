@@ -49,7 +49,7 @@ CLI 会自动读取工作目录下的 `.env`。
 
 | 本项目 | 职责 | 上游路径（参考/复制） |
 | --- | --- | --- |
-| `src/core/scope` | 作用域注册与事件路由；当前为独立库 | `packages/core/scope/src/index.ts` |
+| `src/core/scope` | 作用域标记读取与事件路由；当前为独立库 | `packages/core/scope/src/index.ts` |
 | `src/core/session` | `ctx.sessions`：事件溯源会话日志与派生消息历史，已接入闭环 | `packages/core/session/src/*.ts` |
 | `src/core/support` | 本地支撑代码（`brand`、`values`）；不是独立 Core 模块 | `packages/util/{brand,values}/src/index.ts` |
 | `src/core/agent` | `AgentService` / `ctx.agent`：保存路由并委托 `ctx.agentLoop` | `packages/core/agent/src/index.ts` |
