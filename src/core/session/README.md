@@ -40,6 +40,8 @@
 - 按上游实现复制；将 `@deepseek-ai/dsh-scope`、`@deepseek-ai/dsh-brand`、
   `@deepseek-ai/dsh-util-values` 和 `@deepseek-ai/dsh-llm` 的 import 适配为
   本地路径；未保留与当前闭环无关的可选宿主类型集成。
+- `types.ts` 已裁掉未使用的 `turn/start`、`turn/end`、`step/start`、
+  `step/end` 及取消原因类型；消息、请求头和 seed 事件保留。
 - `src/core/llm` 使用 session 需要的协议子集，并由最小闭环提供非流式
   DeepSeek 适配器。
 - 当前已在 `src/main.ts` 注册，并由 `core/agent-loop` 创建和释放每次运行
