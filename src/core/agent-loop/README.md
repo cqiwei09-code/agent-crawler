@@ -8,7 +8,7 @@
 
 ## 关键文件
 
-- `index.ts`：`AgentLoop`、`RunOptions`、`AgentLoopRequest`。
+- `index.ts`：`AgentLoop`、`RunOptions`、`AgentRoute`。
 
 ## 对外接口
 

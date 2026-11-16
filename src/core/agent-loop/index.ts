@@ -14,6 +14,7 @@ import type {
   AssistantMessage,
   ContentBlock,
   ToolCallBlock,
+  ToolSchema,
 } from '../llm/index.ts'
 import type { Session } from '../session/index.ts'
 import type {} from '../session/index.ts'
@@ -38,9 +39,6 @@ export interface AgentRoute {
   provider: string
   model: string
 }
-
-/** One loop request: the question plus the selected provider/model route. */
-export interface AgentLoopRequest extends RunOptions, AgentRoute {}
 
 /** A live session that answers one or more questions with shared history. */
 export interface AgentConversation {
@@ -121,7 +119,7 @@ export class AgentLoop extends Service {
         if (!input) throw new Error('question is required')
         // shortcut: 工具集在会话开始时固定，后续问题不再比较 header；
         // 注册表需要动态变化时，升级为按请求比较并追加 request/header。
-        return this.runTurn(session, ++turn, input, route, options)
+        return this.runTurn(session, ++turn, input, route, options, tools)
       },
       close: () => {
         if (closed) return
@@ -138,7 +136,7 @@ export class AgentLoop extends Service {
    * @param options - provider/model route, cancellation, and progress hooks.
    * @returns the final assistant text.
    */
-  async run(question: string, options: AgentLoopRequest): Promise<string> {
+  async run(question: string, options: RunOptions & AgentRoute): Promise<string> {
     const conversation = this.open(options)
     try {
       return await conversation.ask(question, options)
@@ -154,13 +152,12 @@ export class AgentLoop extends Service {
     question: string,
     route: AgentRoute,
     options: RunOptions,
+    tools: readonly ToolSchema[],
   ): Promise<string> {
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: question }],
       source: { kind: 'user' },
     }), { surfaceOp: 'append' })
-
-    const tools = this.ctx.tools.schemas()
 
     for (let round = 1; round <= MAX_ROUNDS; round++) {
       options.signal?.throwIfAborted()
