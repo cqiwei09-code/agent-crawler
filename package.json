@@ -18,7 +18,8 @@
     "crawler": "node lib/main.js"
   },
   "dependencies": {
-    "@deepseek-ai/cordis": "^4.0.5"
+    "@deepseek-ai/cordis": "^4.0.5",
+    "@mariozechner/pi-tui": "0.73.1"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",

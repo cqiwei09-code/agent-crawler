@@ -1,36 +1,18 @@
-// 本项目实现的 DeepSeek 非流式适配器。协议形状参考 DeepSeek Harness
-// packages/llm/llm（dsh-v0.2.2-rc.1，MIT），但未复制其运行时、流式装配和
-// Provider 路由实现；凭据与 HTTP 传输由本适配器自己持有。
+import { ToolCallId } from '../../core/llm/brand.ts'
+import type { Message } from '../../core/llm/message.ts'
+import type { ContentBlock, FinishReason, TokenUsage, ToolCallBlock, ToolSchema } from '../../core/llm/types.ts'
+import type { LlmAdapter, LlmCompletion, LlmRequest } from './adapter.ts'
 
-import type { Context } from '@deepseek-ai/cordis'
-import { ToolCallId } from './brand.ts'
-import type { Message } from './message.ts'
-import type { LlmAdapter, LlmCompletion, LlmRequest } from './runtime.ts'
-import type {
-  ContentBlock,
-  FinishReason,
-  TokenUsage,
-  ToolCallBlock,
-  ToolSchema,
-} from './types.ts'
-
-/** Configuration accepted by the DeepSeek provider plugin. */
-export interface Config {
-  /** DeepSeek API key. */
+/** Configuration shared by OpenAI-compatible provider plugins. */
+export interface OpenAICompatibleOptions {
+  /** Stable Core route name, e.g. `deepseek` or `seed`. */
+  provider: string
+  /** Human-readable provider name used in errors. */
+  label: string
+  /** Provider API key. */
   apiKey?: string
   /** API base URL; `/chat/completions` is appended. */
-  baseURL?: string
-}
-
-/** Cordis plugin name. */
-export const name = 'llm-deepseek'
-
-/** The provider plugin needs the LLM registry before it can register. */
-export const inject = ['llm']
-
-/** Install one DeepSeek adapter on `ctx.llm`. */
-export function apply(ctx: Context, config: Config = {}): void {
-  ctx.effect(() => ctx.llm.registerAdapter(new DeepSeekAdapter(config)), 'llm:deepseek')
+  baseURL: string
 }
 
 interface WireToolCall {
@@ -89,7 +71,7 @@ function textOf(content: readonly ContentBlock[]): string {
     .join('')
 }
 
-/** Convert one protocol message to DeepSeek's OpenAI-compatible wire shape. */
+/** Convert one protocol message to an OpenAI-compatible wire message. */
 function toWireMessage(message: Message): WireMessage {
   switch (message.role) {
     case 'system':
@@ -145,7 +127,7 @@ function fromWireToolCall(call: WireToolCall): ContentBlock | undefined {
   }
 }
 
-/** Map DeepSeek's stop reason to the provider-neutral finish reason. */
+/** Map a provider stop reason to the provider-neutral finish reason. */
 function toFinishReason(reason: string | undefined): FinishReason {
   switch (reason) {
     case 'tool_calls':
@@ -157,7 +139,7 @@ function toFinishReason(reason: string | undefined): FinishReason {
   }
 }
 
-/** Map DeepSeek token counters to disjoint provider-neutral usage. */
+/** Map OpenAI-compatible token counters to disjoint provider-neutral usage. */
 function toUsage(usage: WireUsage | undefined): TokenUsage | undefined {
   if (!usage) return undefined
   const prompt = usage.prompt_tokens ?? 0
@@ -174,20 +156,22 @@ function toUsage(usage: WireUsage | undefined): TokenUsage | undefined {
   }
 }
 
-/** Non-streaming DeepSeek chat-completions adapter. */
-export class DeepSeekAdapter implements LlmAdapter {
-  readonly provider = 'deepseek'
-
+/** Non-streaming adapter for OpenAI-compatible chat-completions APIs. */
+export class OpenAICompatibleAdapter implements LlmAdapter {
+  readonly provider: string
+  private readonly label: string
   private readonly apiKey: string | undefined
   private readonly baseURL: string
 
-  constructor(config: Config) {
-    this.apiKey = config.apiKey
-    this.baseURL = config.baseURL ?? 'https://api.deepseek.com'
+  constructor(options: OpenAICompatibleOptions) {
+    this.provider = options.provider
+    this.label = options.label
+    this.apiKey = options.apiKey
+    this.baseURL = options.baseURL
   }
 
   async complete(request: LlmRequest): Promise<LlmCompletion> {
-    if (!this.apiKey) throw new Error('DEEPSEEK_API_KEY is not set')
+    if (!this.apiKey) throw new Error(`${this.label} API key is not set`)
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/chat/completions`
     const timeout = AbortSignal.timeout(120_000)
@@ -213,27 +197,25 @@ export class DeepSeekAdapter implements LlmAdapter {
         signal,
       })
     } catch (error) {
-      if (signal.aborted) throw new Error(`DeepSeek request aborted or timed out: ${url}`)
-      throw new Error(`DeepSeek request failed: ${(error as Error).message}`)
+      if (signal.aborted) throw new Error(`${this.label} request aborted or timed out: ${url}`)
+      throw new Error(`${this.label} request failed: ${(error as Error).message}`)
     }
 
     const text = await response.text()
     if (!response.ok) {
-      throw new Error(
-        `DeepSeek ${response.status}: ${text.slice(0, 2_000) || response.statusText}`,
-      )
+      throw new Error(`${this.label} ${response.status}: ${text.slice(0, 2_000) || response.statusText}`)
     }
 
     let payload: WireResponse
     try {
       payload = JSON.parse(text) as WireResponse
     } catch {
-      throw new Error(`DeepSeek returned invalid JSON: ${text.slice(0, 500)}`)
+      throw new Error(`${this.label} returned invalid JSON: ${text.slice(0, 500)}`)
     }
 
     const choice = payload.choices?.[0]
     const message = choice?.message
-    if (!message) throw new Error('DeepSeek returned no message choice')
+    if (!message) throw new Error(`${this.label} returned no message choice`)
 
     const content: ContentBlock[] = []
     if (message.content) content.push({ type: 'text', text: message.content })

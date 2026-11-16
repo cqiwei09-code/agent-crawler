@@ -51,42 +51,40 @@ export interface LlmResult {
 /**
  * LLM service (`ctx.llm`).
  *
- * The active provider registers one adapter; callers only send provider-neutral
+ * Provider plugins register adapters; callers only send provider-neutral
  * messages and tool schemas.
  */
 export class LlmService extends Service {
-  private adapter: LlmAdapter | undefined
+  private readonly adapters = new Map<string, LlmAdapter>()
 
   constructor(ctx: Context) {
     super(ctx, 'llm')
   }
 
   /**
-   * Register the active provider adapter.
+   * Register one provider adapter.
    *
    * @returns a disposer that removes the adapter again.
    */
   registerAdapter(adapter: LlmAdapter): () => void {
-    if (this.adapter !== undefined) {
-      throw new Error(`llm provider already registered: ${this.adapter.provider}`)
+    if (this.adapters.has(adapter.provider)) {
+      throw new Error(`llm provider already registered: ${adapter.provider}`)
     }
-    this.adapter = adapter
+    this.adapters.set(adapter.provider, adapter)
     return () => {
-      if (this.adapter === adapter) this.adapter = undefined
+      if (this.adapters.get(adapter.provider) === adapter) this.adapters.delete(adapter.provider)
     }
   }
 
   /**
-   * Run one non-streaming completion through the active adapter.
+   * Run one non-streaming completion through the selected adapter.
    *
    * @param request - provider-neutral history and tool declarations.
    * @returns the identified assistant message and call metadata.
    */
   async complete(request: LlmRequest): Promise<LlmResult> {
-    const adapter = this.adapter
-    if (adapter === undefined || adapter.provider !== request.provider) {
-      throw new Error(`llm provider not registered: ${request.provider}`)
-    }
+    const adapter = this.adapters.get(request.provider)
+    if (adapter === undefined) throw new Error(`llm provider not registered: ${request.provider}`)
 
     const completion = await adapter.complete(request)
     return {

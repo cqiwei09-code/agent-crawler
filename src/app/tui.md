@@ -134,95 +134,32 @@ echo $!
 - 不提供暂停、恢复、定时或任务数据库；
 - 需要停止时按 PID 或 tmux session 终止。
 
-## 3. TUI 设计
+## 3. TUI 交互设计
 
-TUI 参考 pi-tui 的全屏终端风格：深色背景、顶部品牌/欢迎面板、消息卡片、工具调用行、
-Markdown 正文、底部输入框和两行状态栏。视觉上接近 pi-tui 1.4.0，不使用 Web UI 或 React。
+视觉布局和样式约束已迁移到 [tui-style.md](tui-style.md)；本节只定义交互行为。
 
-### 3.1 视觉稿
+### 3.1 界面结构
 
-```text
-┌ Agent Crawler v0.1.0 ───────────────────────────────────────────────┐
-│                                                                      │
-│      █████╗      Agent Crawler                 Welcome               │
-│     ██╔══██╗     Research, fetch, trace        Ask a research topic  │
-│     ███████║                                  ───────────────────    │
-│     ██╔══██║                                  Commands                │
-│     ██║  ██║                                  /help                  │
-│     ╚═╝  ╚═╝                                  /status                │
-│                                               /session               │
-│  deepseek / deepseek-flash                    /copy                  │
-│  /path/to/agent-crawler                       /exit                  │
-└──────────────────────────────────────────────────────────────────────┘
+- **Header**：显示应用名、provider/model、工作目录和可用命令入口。
+- **Transcript**：显示用户消息、工具调用状态、`Thinking...` 和 assistant 回答。
+- **Input**：底部多行输入框；空输入不提交。
+- **Status**：显示当前工具、耗时、token 使用量和可选成本；不可用数据显示 `—`。
+- **Session line**：显示 session 创建和运行状态。
 
-✓ New session started
-
-╭──────────────────────────────────────────────────────────────────────╮
-│ 你的任务：查询最近有哪些 AI Agent 产品发布，并列出发布时间和来源。    │
-│                                                                      │
-│ 要求：中文报告；每条事实必须有来源。                                  │
-│                                                              [Copy]  │
-╰──────────────────────────────────────────────────────────────────────╯
-
-● web_search("2025 AI Agent product launches")
-  ⎿  Done · 6 results · 1.2s
-
-● web_fetch("https://example.com/...")
-  ⎿  Done · 1 page · 620ms
-
-Thinking...
-
-1. **产品发布**
-   来源：Example News，2025-09-12。
-   证据：“Company X announced ...”
-
-╭─ text ─────────────────────────────────────────────────────────────╮
-│ 示例代码或引用文本                                                  │
-│                                                              [Copy]  │
-╰────────────────────────────────────────────────────────────────────╯
-
-╭──────────────────────────────────────────────────────────────────────╮
-│ >                                                                    │
-╰──────────────────────────────────────────────────────────────────────╯
-
-D:\...\agent-crawler  main  done 4s        [████░░░░] 5.7% · 11k/200k
-deepseek · deepseek-flash · tools ready    ↑23k · ↓103 · $0.000
-```
-
-### 3.2 组件
-
-- **Header panel**：左侧品牌/ASCII logo、应用名、当前 provider/model、工作目录；右侧
-  `Welcome`、模型或主题提示和 `Commands` 列表。边框使用单线框，强调色只用于 logo、
-  状态点和关键提示。
-- **Session line**：如 `✓ New session started`，用于提示 session 生命周期。
-- **Prompt card**：用户的主题/问题放在带背景色的卡片中，右上角提供 `[Copy]`；多行文本
-  保留换行。
-- **Tool call row**：绿色状态点 + 工具名 + 参数；下一行显示 `Done · N results · 耗时`，
-  运行中显示 `Running`，失败显示红色状态和简短原因。
-- **Thinking indicator**：模型请求期间显示 `Thinking...` 或等价状态，不把临时状态写进
-  最终回答。
-- **Markdown transcript**：assistant 正文按 Markdown 渲染；代码块/引用块有独立边框和
-  `[Copy]`；终端不支持颜色或宽字符时回退纯文本。
-- **Input**：底部带边框的多行编辑器，空输入不提交；输入中保留光标和基本编辑能力。
-- **Status bar**：第一行显示工作目录、git 分支、当前工具耗时；第二行显示 provider/model、
-  工具状态、token 使用量和可选成本。上下文窗口、percentage、成本在数据不可用时显示
-  `—`，不要伪造数值。
-- **Jump hint**：可使用 `Ctrl+End` 跳到最新消息，和 pi-tui 的长对话浏览习惯一致。
-
-### 3.3 键位
+### 3.2 键位
 
 | 键 | 行为 |
 | --- | --- |
 | `Enter` | 发送问题 |
 | `Shift+Enter` | 输入换行（以 pi-tui Editor 实际 API 为准） |
-| `Esc` / `Ctrl+C` | 取消当前请求，不退出应用 |
+| `Esc` / `Ctrl+C` | 取消当前请求；空闲时 `Ctrl+C` 退出 |
 | `Ctrl+D` | 退出 |
 | `exit` / `quit` | 退出 |
 | `↑` / `↓` | 浏览历史输入或历史记录 |
 | `Ctrl+End` | 跳到最新消息 |
 | `[Copy]` / `/copy` | 复制当前 prompt 或最近回答 |
 
-### 3.4 内置命令
+### 3.3 内置命令
 
 第一版保留：
 
@@ -239,25 +176,17 @@ deepseek · deepseek-flash · tools ready    ↑23k · ↓103 · $0.000
 不在 TUI 中提供工具注册、provider 切换或 Core 配置编辑。命令应以 `/` 开头，
 普通文本才进入 Agent Loop。
 
-### 3.5 与当前非流式 LLM 的关系
+### 3.4 与当前非流式 LLM 的关系
 
 当前 `ctx.llm.complete()` 是非流式调用。第一版 TUI：
 
 - 发送后显示 `Thinking...`；
 - 收到完整 assistant 结果后一次性渲染 Markdown；
-- 工具调用和结果通过 `onToolCall` / `onToolResult` 更新工具行和 status bar；
+- 工具调用和结果通过 `onToolCall` / `onToolResult` 更新工具行和 status；
 - 不承诺逐 token 输出；
 - token 使用量来自当前 `LlmResult.usage`；上下文百分比和成本只有在数据源明确时展示。
 
 后续 `LlmService` 支持流式时，再增加增量渲染，不改 Core 的 Agent Loop 接口。
-
-### 3.6 视觉规则
-
-- 背景使用终端默认深色，不强制覆盖用户主题。
-- 主色控制在少量紫色/绿色状态强调，正文保持高对比度。
-- 不使用表格模拟卡片；边框、缩进和空行负责层级。
-- 窄终端优先保证输入框和状态栏可见，header 可折叠为一行。
-- 工具进度与最终报告视觉分离，避免模型输出被工具日志污染。
 
 ## 4. 库选型
 
@@ -379,13 +308,10 @@ src/app/
 交互模式：
 
 - `pnpm dev --tui` 可以进入全屏 TUI；
-- 顶部显示品牌、provider/model、工作目录、Welcome 和 Commands；
-- 用户输入显示为带 `[Copy]` 的 prompt 卡片；
-- assistant 正文按 Markdown 渲染，代码/引用块带复制入口；
-- 工具调用显示名称、参数、完成状态和耗时；
-- 底部输入框和两行 status bar 在窄终端仍可见；
-- `Ctrl+End` 跳到最新消息，`Esc` 取消当前请求，`Ctrl+D` 退出；
-- 缺少 API key 时有明确错误，不显示密钥。
+- 输入问题后能看到工具进度和最终回答；
+- `Esc` / `Ctrl+C` 取消当前请求，`Ctrl+D` 退出；
+- 缺少 API key 时有明确错误，不显示密钥；
+- 视觉样式和布局验收见 [tui-style.md](tui-style.md)。
 
 一次性模式：
 

@@ -11,6 +11,7 @@
 ```text
 LlmService          → ctx.llm
 llm-deepseek        → 向 ctx.llm 注册 DeepSeek 适配器
+llm-seed            → 向 ctx.llm 注册 Seed (Doubao) 适配器
 SystemPrompt        → ctx.systemPrompt
 SessionStore        → ctx.sessions
 ToolRegistry        → ctx.tools
@@ -28,7 +29,8 @@ AgentService        → ctx.agent（注入 agentLoop）
 ```text
 src/main.ts
 ├── src/core/llm/index.ts
-├── src/core/llm/deepseek.ts
+├── src/plugins/providers/deepseek/index.ts
+├── src/plugins/providers/seed/index.ts
 ├── src/core/system-prompt/index.ts
 ├── src/core/session/index.ts
 ├── src/core/tools/registry.ts
@@ -55,12 +57,18 @@ src/core/llm/runtime.ts
 ├── ./message.ts
 └── ./types.ts                            （类型）
 
-src/core/llm/deepseek.ts
+src/plugins/providers/adapter.ts
+└── src/core/llm/runtime.ts              （LlmAdapter 等类型）
+
+src/plugins/providers/openai-compatible.ts
+├── src/core/llm/brand.ts
+├── src/core/llm/message.ts              （Message 类型）
+├── src/core/llm/types.ts                （内容块、Token、工具类型）
+└── ./adapter.ts                         （LlmAdapter 等类型）
+
+src/plugins/providers/{deepseek,seed}/index.ts
 ├── @deepseek-ai/cordis                  （Context 类型）
-├── ./brand.ts
-├── ./message.ts                         （Message 类型）
-├── ./runtime.ts                         （LlmAdapter 等类型）
-└── ./types.ts                           （内容块、Token、工具类型）
+└── ../openai-compatible.ts              （共享非流式实现）
 
 src/core/llm/message.ts
 ├── node:crypto
@@ -109,7 +117,7 @@ src/main.ts
             ├── ctx.sessions.prepare/enter/announce
             ├── session.append(system/message, user/message)
             ├── ctx.llm.complete({ messages: session.deriveMessages() })
-            │   └── DeepSeekAdapter.complete()
+            │   └── 选中 provider 的 adapter.complete()
             │       └── fetch(/chat/completions)
             ├── session.append(assistant/message)
             ├── ctx.tools.execute(name, arguments, signal)
@@ -118,6 +126,9 @@ src/main.ts
             └── 无工具调用时返回最终文本；最后 detach session
 
 启动时：
+src/plugins/providers/*/index.ts apply(...)
+└── ctx.llm.registerAdapter(...)
+
 src/tools/*.apply(...)
 └── ctx.tools.register(...)
 ```
@@ -133,11 +144,11 @@ src/tools/*.apply(...)
   在 agent 或 main 中内联。
 - `ctx.agentLoop` 同时依赖 LLM、工具、提示词和 session 四个服务；它不
   import 具体工具、DeepSeek 客户端或 agent。
-- `ctx.llm` 只认 provider-neutral 消息和 `LlmAdapter`；DeepSeek wire
-  格式留在适配器插件内。
+- `ctx.llm` 只认 provider-neutral 消息和 `LlmAdapter`；DeepSeek/Seed wire
+  格式留在 provider 插件内。
 - `ctx.tools` 不 import 具体工具或服务商；工具通过插件注册。
 - `ctx.systemPrompt` 是叶子服务，不 import 其他本项目模块。
-- `src/main.ts` 是唯一组合根，也是唯一 import 具体工具和 DeepSeek 适配器
+- `src/main.ts` 是唯一组合根，也是唯一 import 具体工具和 provider 插件
   的地方。
 - session 已进入最小闭环；独立的 `session-projection` 模块和 message
   projection 能力已删除；持久化尚未实现。
