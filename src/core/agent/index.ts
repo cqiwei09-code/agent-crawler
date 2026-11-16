@@ -7,7 +7,7 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { AgentConversation, RunOptions } from '../agent-loop/index.ts'
 
-export type { AgentConversation, RunOptions } from '../agent-loop/index.ts'
+export type { RunOptions } from '../agent-loop/index.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
