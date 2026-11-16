@@ -6,13 +6,10 @@ import { brandNumber, brandString, type Branded, type BrandedNumber } from '../s
 import type {
   AssistantMessage,
   ToolCallId,
-  LlmCallConfig,
-  LlmCallConfigAdapterDefaults,
   SystemMessage,
   SystemPromptUpdate,
   TokenUsage,
   ToolResultMessage,
-  ToolSchema,
   UserMessage,
 } from '../llm/index.ts'
 import type { JsonValue } from '../support/values.ts'
@@ -190,25 +187,6 @@ export type PrepareSessionOptions =
   | (CreateSessionOptions & { readonly eventState?: undefined })
   | RestoredSessionOptions
 
-/**
- * Logged request state outside derived history: call config and tools. The
- * system prompt is derived history — surface node 0, a `system/message` event.
- * The latest full `request/header` snapshot reconstructs the header; canonical
- * empty optional fields are absent.
- */
-export interface EpochHeader {
-  /** The conversation's call configuration (provider, model, reasoning effort, and sampling scalars). */
-  config: LlmCallConfig
-  /** Effective config fields materialized from the exact adapter rather than proposed by a caller. */
-  adapterDefaults?: LlmCallConfigAdapterDefaults
-  /** Assembled tool schemas; absent for a tool-less request. */
-  tools?: ToolSchema[]
-  /** Retired request text; system prompts belong to system/message events.
-   * @persistenceReserved
-   */
-  system?: never
-}
-
 /** Registration-bound metadata for one resolved model route. */
 export interface RequestContext {
   /** Registered provider route the metadata belongs to. */
@@ -220,16 +198,6 @@ export interface RequestContext {
   /** `'in-history'` when the route reads the latest `system` message at any position as the effective system prompt. */
   systemPromptUpdate?: SystemPromptUpdate
 }
-
-/**
- * Why a `request/header` snapshot was appended: `'initial'` — the log's first
- * header (a new conversation); `'resume'` — a loop instance's first request
- * over a log that already has header events (process restart, fork seed);
- * `'change'` — a later request used a different header; `'series'` — an unchanged
- * header began an explicitly distinct message series or followed a surface
- * replacement. Other reasons carry `startsSeries` when a new series coincides.
- */
-export type RequestHeaderReason = 'initial' | 'resume' | 'change' | 'series'
 
 /**
  * The merge-extensible, append-only source of truth for an agent interaction.
@@ -304,20 +272,8 @@ export interface SessionEventMap {
     meta?: JsonValue
   }
   /**
-   * Full header for the next request, appended inside its step before dispatch.
-   * It is log-only; the latest snapshot reconstructs the request header.
-   */
-  'request/header': {
-    header: EpochHeader
-    reason: RequestHeaderReason
-    /** This request begins a distinct model-message series, independently of the header reason. */
-    startsSeries?: true
-  }
-  /**
    * Route metadata for the next request, logged only when the route, capacity,
-   * or system prompt update mode changes. It does not participate in request
-   * reconstruction or header equality. Prompt admission uses the bound prepared
-   * call's capability, not this snapshot from an earlier request.
+   * or system prompt update mode changes.
    */
   'request/context': RequestContext
   /**

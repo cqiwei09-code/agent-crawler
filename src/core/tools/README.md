@@ -12,8 +12,7 @@
 ## 对外接口
 
 - `ctx.tools.register(tool)`：注册工具，返回注销函数。
-- `ctx.tools.schemas()`：返回 `core/llm` 的 `ToolSchema`，供模型请求和
-  `request/header` 使用。
+- `ctx.tools.schemas()`：返回 `core/llm` 的 `ToolSchema`，供模型请求使用。
 - `ctx.tools.execute(name, rawArguments, signal)`：解析参数并执行；未知
   工具或非法 JSON 会抛错。
 

@@ -3,8 +3,7 @@
 // 按上游实现复制；本项目适配仅限 brand 导入路径。
 
 /**
- * dsh-llm's owned branded ids for message identity, tool-call correlation, and
- * reasoning effort.
+ * dsh-llm's owned branded ids for message identity and tool-call correlation.
  *
  * The `Branded<B>` primitive and stateless constructor live in
  * `@deepseek-ai/dsh-brand` so every owner of a cross-boundary id can brand it
@@ -33,6 +32,3 @@ export type ToolCallId = Branded<'ToolCallId'>
 export function ToolCallId(id: string): ToolCallId {
   return brandString<ToolCallId>(id)
 }
-
-/** Adapter-owned identifier for one model's selectable reasoning effort. */
-export type ReasoningEffortId = Branded<'ReasoningEffortId'>

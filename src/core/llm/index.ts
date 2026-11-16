@@ -2,8 +2,6 @@
 // 各文件的上游来源、版本和许可证见对应文件头；未接入流式运行时。
 
 export { ToolCallId } from './brand.ts'
-export { callConfigEquals } from './call-config.ts'
-export type { LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.ts'
 export {
   createSystemMessage,
   createToolResultMessage,

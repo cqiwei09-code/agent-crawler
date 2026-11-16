@@ -54,7 +54,7 @@ CLI 会自动读取工作目录下的 `.env`。
 | `src/core/support` | 本地支撑代码（`brand`、`values`）；不是独立 Core 模块 | `packages/util/{brand,values}/src/index.ts` |
 | `src/core/agent` | `AgentService` / `ctx.agent`：保存路由并委托 `ctx.agentLoop` | `packages/core/agent/src/index.ts` |
 | `src/core/agent-loop` | `ctx.agentLoop`：非流式模型 → 工具 → 结果回写循环，并写 session 事件 | `packages/core/agent-loop/src/agent.ts` |
-| `src/core/llm` | `ctx.llm`、协议类型与消息构造；`deepseek.ts` 是自写非流式适配器插件 | `packages/llm/llm/src/{brand,message,types,call-config}.ts`；适配器为自写 |
+| `src/core/llm` | `ctx.llm`、协议类型与消息构造；`deepseek.ts` 是自写非流式适配器插件 | `packages/llm/llm/src/{brand,message,types}.ts`；适配器为自写 |
 | `src/core/system-prompt` | `ctx.systemPrompt`：固定爬虫提示词与渲染 | `packages/core/system-prompt/src/index.ts` |
 | `src/core/tools` | `ctx.tools`：工具注册、声明投影和执行 | `packages/core/tools/src/index.ts` |
 | `src/tools` | 具体工具插件；服务商调用留在工具内部 | 上游具体的工具包，不在 core |
@@ -102,7 +102,6 @@ agent-crawler/
 │   │   │   ├── brand.ts           # LLM 品牌 ID（上游复制）
 │   │   │   ├── message.ts         # 消息类型与不可变构造（上游复制+适配）
 │   │   │   ├── types.ts           # 内容/结束原因/工具类型（上游复制）
-│   │   │   ├── call-config.ts     # 调用配置与比较（上游复制）
 │   │   │   ├── deepseek.ts        # DeepSeek 适配器插件（自写）
 │   │   │   └── README.md          # llm 模块说明
 │   │   ├── system-prompt/
@@ -149,7 +148,7 @@ pnpm test
    system prompt、session、工具注册表、三个工具、agent-loop 和 agent。
 2. `ctx.agent.run(topic)` 处理单次主题；不带主题启动时，CLI 用
    `ctx.agent.open()` 进入对话。两者都由 `ctx.agentLoop` 打开 session，
-   写入 system 消息和初始 request header。
+   写入 system 消息。
 3. 每次提问写入 user 消息；每轮从 session 日志派生消息，调用
    `ctx.llm.complete`；模型通过 `ctx.tools` 选择工具，工具结果作为
    `tool/result` 事件写回，后续提问仍能看到这些历史。

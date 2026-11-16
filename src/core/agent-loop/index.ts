@@ -98,13 +98,6 @@ export class AgentLoop extends Service {
         step: 0,
         message: createSystemMessage(systemPrompt),
       }, { surfaceOp: 'append' })
-      session.append('request/header', {
-        header: {
-          config: { provider: route.provider, model: route.model },
-          ...(tools.length === 0 ? {} : { tools }),
-        },
-        reason: 'initial',
-      })
     } catch (error) {
       detach()
       throw error
@@ -117,8 +110,7 @@ export class AgentLoop extends Service {
         if (closed) throw new Error('conversation is closed')
         const input = question.trim()
         if (!input) throw new Error('question is required')
-        // shortcut: 工具集在会话开始时固定，后续问题不再比较 header；
-        // 注册表需要动态变化时，升级为按请求比较并追加 request/header。
+        // shortcut: 工具集在会话开始时固定，后续问题复用同一组 schema。
         return this.runTurn(session, ++turn, input, route, options, tools)
       },
       close: () => {

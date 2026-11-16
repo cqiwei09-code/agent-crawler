@@ -80,36 +80,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Reject noncanonical request-header fields and contradictory tool failure metadata.
+ * Reject contradictory tool failure metadata.
  * This does not validate complete event payloads.
  * @param event - event whose locally related payload fields are inspected.
  * @param subject - event location to include in validation errors.
- * @throws when request-header fields or tool failure metadata are invalid.
+ * @throws when tool failure metadata is contradictory.
  */
 export function validateSessionEventData(
   event: Pick<SessionEvent, 'type' | 'data'>,
   subject: string,
 ): void {
+  if (event.type !== 'tool/result') return
   const data: unknown = event.data
-  if (event.type === 'request/header') {
-    if (!isRecord(data)) throw new Error(`${subject} data must be an object`)
-    const header = data['header']
-    if (!isRecord(header)) throw new Error(`${subject} header must be an object`)
-    if (Object.hasOwn(header, 'system')) throw new Error(`${subject} must omit header.system; use system/message`)
-    if (Array.isArray(header['tools']) && header['tools'].length === 0) {
-      throw new Error(`${subject} must omit empty tools`)
-    }
-    const defaults = header['adapterDefaults']
-    if (isRecord(defaults) && Object.keys(defaults).length === 0) {
-      throw new Error(`${subject} must omit empty adapterDefaults`)
-    }
-  } else if (event.type === 'tool/result') {
-    if (!isRecord(data)) throw new Error(`${subject} data must be an object`)
-    if (data['error'] === undefined) return
-    const message = data['message']
-    if (!isRecord(message) || message['isError'] !== true) {
-      throw new Error(`${subject} error requires message.isError === true`)
-    }
+  if (!isRecord(data)) throw new Error(`${subject} data must be an object`)
+  if (data['error'] === undefined) return
+  const message = data['message']
+  if (!isRecord(message) || message['isError'] !== true) {
+    throw new Error(`${subject} error requires message.isError === true`)
   }
 }
 

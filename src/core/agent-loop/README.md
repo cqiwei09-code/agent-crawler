@@ -24,7 +24,7 @@ AgentService.run()
     ├── ctx.systemPrompt.render()
     ├── ctx.tools.schemas()
     ├── ctx.sessions.prepare + enter + announce
-    ├── append system/message、user/message、request/header
+    ├── append system/message
     └── 循环最多 8 轮
         ├── ctx.llm.complete({ messages: session.deriveMessages() })
         ├── append assistant/message
@@ -62,7 +62,7 @@ core/agent-loop
 本项目适配：
 
 - 只保留非流式单轮驱动的最小路径。
-- session 事件只写 system/user/assistant/tool call/tool result 和初始
-  request header；不写 turn/step 边界、attempt 或流记录。
+- session 事件只写 system/user/assistant/tool call/tool result；不写 turn/step
+  边界、attempt、request header 或流记录。
 - 不含 inbox、steer/followup、并行工具、重试、压缩、恢复和 scope。
 - `MAX_ROUNDS` 是本项目的简化终止条件。

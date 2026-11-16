@@ -13,9 +13,8 @@
   `LlmCompletion` / `LlmResult`。
 - `deepseek.ts`：DeepSeek 非流式适配器和 `llm-deepseek` 插件。
 - `message.ts`：消息角色、来源、`Message` 类型和构造/冻结函数。
-- `types.ts`：内容块、结束原因、Token 用量、工具声明和工具历史类型。
-- `call-config.ts`：`LlmCallConfig`、适配器默认值和比较函数。
-- `brand.ts`：消息、工具调用和 reasoning effort 品牌 ID。
+- `types.ts`：内容块、结束原因、Token 用量和工具声明类型。
+- `brand.ts`：消息和工具调用品牌 ID。
 
 ## 对外接口
 
@@ -25,7 +24,7 @@
 - `createSystemMessage`、`createUserMessage`、`createToolResultMessage`：
   返回冻结且带新 ID 的消息。
 - 协议类型：`Message`、`ContentBlock`、`ToolCallBlock`、`ToolSchema`、
-  `TokenUsage`、`LlmCallConfig`、`ToolCallId` 等。
+  `TokenUsage`、`ToolCallId` 等。
 - `llm-deepseek` 插件配置：`{ apiKey?, baseURL? }`。
 
 ## 依赖关系
@@ -48,7 +47,7 @@ core/session
 
 ## 上游来源
 
-`brand.ts`、`message.ts`、`types.ts`、`call-config.ts` 来源为
+`brand.ts`、`message.ts`、`types.ts` 来源为
 `deepseek-ai/deepseek-harness` `packages/llm/llm/src/` @ `dsh-v0.2.2-rc.1`，
 许可证 MIT。
 

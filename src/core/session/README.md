@@ -9,16 +9,14 @@
 ## 文件
 
 - `index.ts`：`SessionStore`（`ctx.sessions`）、`Session`、事件追加与派生。
-- `types.ts`：Session/事件/ID/请求头等公共类型与 Cordis 模块增强。
+- `types.ts`：Session/事件/ID 等公共类型与 Cordis 模块增强。
 - `surface.ts`：从事件日志折叠出消息序列。
-- `request-header.ts`：重建请求头并比较 header。
 - `known-event-types.ts`：生成的已知事件类型目录。
 
 ## 对外接口
 
 - `ctx.sessions`：`SessionStore`，负责 create/prepare/enter/announce/get/list。
 - `Session`：事件追加、日志读取、消息历史与 surface 派生。
-- `foldRequestHeader` 等辅助导出。
 
 ## 依赖状态
 

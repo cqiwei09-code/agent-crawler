@@ -18,16 +18,14 @@ import { scopeOf, scopeTarget } from '../scope/index.ts'
 import type { Scoped } from '../scope/index.ts'
 import type { Message } from '../llm/index.ts'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
-import type { CreateSessionOptions, EpochHeader, PluginRecord, PluginRecordMap, PluginRecordType, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
+import type { CreateSessionOptions, PluginRecord, PluginRecordMap, PluginRecordType, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
 import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
 import type { SessionSurface } from './surface.ts'
-import { foldRequestHeader } from './request-header.ts'
 
 export * from './types.ts'
 export type { AssistantMessage, SystemMessage, ToolResultMessage, UserMessage } from '../llm/index.ts'
 export type { SessionSurface } from './surface.ts'
 export { deriveEventMessage, isSurfaceEligibleType } from './surface.ts'
-export { canonicalHeader, foldRequestHeader, headerEquals } from './request-header.ts'
 export { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -153,7 +151,7 @@ function snapshotSessionHeader(id: SessionId, source?: SessionHeader): SessionHe
  * Use {@link snapshotSessionEvent} when exclusive ownership is not guaranteed.
  * @param event - exclusively owned event imported across a trusted boundary.
  * @returns the same event object with a validated, deeply frozen message.
- * @throws when event-local surface metadata, request-header fields, or message invariants are invalid; history relations are not checked.
+ * @throws when event-local surface metadata or message invariants are invalid; history relations are not checked.
  */
 export function adoptSessionEvent<T extends SessionEvent>(event: T): T {
   validateSessionEventData(event, `session event at seq ${event.seq}`)
@@ -219,7 +217,6 @@ function assertSessionEventEnvelope(value: unknown, index: number): asserts valu
   }
   validateSessionEventData(event as SessionEvent, `seed ${type} at index ${index}`)
   switch (type) {
-    case 'request/header':
     case 'system/message':
     case 'user/message':
     case 'assistant/message':
@@ -229,31 +226,12 @@ function assertSessionEventEnvelope(value: unknown, index: number): asserts valu
   }
 }
 
-/** Reject obsolete request headers and malformed messages at the seed/load boundary. */
+/** Reject malformed messages at the seed/load boundary. */
 function assertCurrentLlmShape(event: Record<string, unknown>, index: number): void {
   const data = event['data']
   const record = typeof data === 'object' && data !== null
     ? data as Record<string, unknown>
     : undefined
-  if (event['type'] === 'request/header') {
-    const headerRecord = record?.['header'] as Record<string, unknown>
-    const config = headerRecord['config']
-    if (!hasProviderModel(config)) throw new Error(`seed request/header at index ${index} lacks provider/model`)
-    const configRecord = config as Record<string, unknown>
-    const reasoningEffort = configRecord['reasoningEffort']
-    if (reasoningEffort !== undefined
-      && (typeof reasoningEffort !== 'string' || reasoningEffort.length === 0)) {
-      throw new Error(`seed request/header at index ${index} has an invalid reasoningEffort`)
-    }
-    assertAdapterDefaults(headerRecord['adapterDefaults'], configRecord, index)
-    const reason = record?.['reason']
-    if (reason !== 'initial' && reason !== 'resume' && reason !== 'change' && reason !== 'series') {
-      throw new Error(`seed request/header at index ${index} has an invalid reason`)
-    }
-    if (record?.['startsSeries'] !== undefined && record['startsSeries'] !== true) {
-      throw new Error(`seed request/header at index ${index} has an invalid startsSeries marker`)
-    }
-  }
   const type = event['type']
   if (!isMessageEventType(type)) return
   assertMessageEventShape(event, `seed ${type} at index ${index}`)
@@ -272,27 +250,6 @@ function assertAssistantSettlementShape(
   if (typeof turn !== 'number' || !Number.isSafeInteger(turn) || turn < 0 || Object.is(turn, -0)
     || typeof step !== 'number' || !Number.isSafeInteger(step) || step < 0 || Object.is(step, -0)) {
     throw new Error(`seed assistant/message at index ${index} has invalid settlement fields`)
-  }
-}
-
-const allowedAdapterKeys = new Set(['reasoningEffort', 'maxTokens'])
-
-/** Validate adapter-default markers imported from a durable request header. */
-function assertAdapterDefaults(
-  value: unknown,
-  config: Record<string, unknown>,
-  index: number,
-): void {
-  if (value === undefined) return
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error(`seed request/header at index ${index} has invalid adapterDefaults`)
-  }
-  const defaults = value as Record<string, unknown>
-  if (Object.keys(defaults).some(key => !allowedAdapterKeys.has(key))
-    || Object.values(defaults).some(marker => marker !== true)
-    || defaults['reasoningEffort'] === true && config['reasoningEffort'] === undefined
-    || defaults['maxTokens'] === true && config['maxTokens'] === undefined) {
-    throw new Error(`seed request/header at index ${index} has invalid adapterDefaults`)
   }
 }
 
@@ -760,10 +717,10 @@ export class Session {
    *   (BigInt, function, symbol, undefined, negative zero, non-finite number,
    *   circular reference, sparse array, or an exotic object such as
    *   Map/Set/Date/class instance), or when the candidate violates the
-   *   request-header empty-field or tool-error consistency rules, or the
-   *   canonical surface contract (marker shape and eligibility, unique
-   *   earlier source-event references, positional replacement validity, and complete
-   *   shadowed-node coverage). One iterative pass reads, validates, and
+   *   tool-error consistency rule or the canonical surface contract (marker
+   *   shape and eligibility, unique earlier source-event references, positional
+   *   replacement validity, and complete shadowed-node coverage). One iterative
+   *   pass reads, validates, and
    *   copies each nested value once, so a stateful getter cannot supply one value
    *   to validation and another to storage. The event log is the durable source
    *   of truth, so a bad event fails at the append site rather than later during
@@ -877,31 +834,6 @@ export class Session {
         if (entry.detachRequested && entry.announcement !== 'dispatching') entry.detach()
       }
     }
-  }
-
-  /** Cached fold of the request-header events — see {@link requestHeader}. */
-  private headerFold: EpochHeader | undefined
-  /** Log position (events consumed) the header fold has reached. */
-  private headerFoldSeq = 0
-
-  /**
-   * The {@link EpochHeader} in force after the log's last header event — the
-   * header the NEXT request will be compared against — or undefined before
-   * the first `request/header` snapshot. The live, incrementally-maintained
-   * form of `foldRequestHeader(session.snapshotEvents())`: each header event is folded
-   * once, when first seen, so a per-step read costs O(new events).
-   * @returns the folded header, or undefined when no header event exists yet.
-   */
-  requestHeader(): EpochHeader | undefined {
-    if (this.headerFoldSeq < this.log.length) {
-      // Frozen on update: the fold is session state exposed by reference — a
-      // consumer mutating it in place (instead of building a replacement)
-      // would desync every later comparison against the log, so mutation
-      // throws instead.
-      this.headerFold = deepFreeze(foldRequestHeader(this.log.slice(this.headerFoldSeq), this.headerFold))
-      this.headerFoldSeq = this.log.length
-    }
-    return this.headerFold
   }
 
   /** Cached fold of `request/context` events. */

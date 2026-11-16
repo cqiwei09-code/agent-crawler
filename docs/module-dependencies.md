@@ -48,7 +48,7 @@ src/core/agent-loop/index.ts
           src/core/tools/registry.ts      （Context 增强）
 
 src/core/llm/index.ts
-└── ./brand.ts, ./call-config.ts, ./message.ts, ./runtime.ts, ./types.ts
+└── ./brand.ts, ./message.ts, ./runtime.ts, ./types.ts
 
 src/core/llm/runtime.ts
 ├── @deepseek-ai/cordis
@@ -69,8 +69,8 @@ src/core/llm/message.ts
 ├── ./brand.ts                           （类型）
 └── ./types.ts                           （类型）
 
-src/core/llm/{brand,call-config}.ts
-└── src/core/support/brand.ts 或 ./types.ts
+src/core/llm/brand.ts
+└── src/core/support/brand.ts
 
 src/core/tools/registry.ts
 ├── @deepseek-ai/cordis
@@ -83,10 +83,10 @@ src/core/session/index.ts
 ├── @deepseek-ai/cordis
 ├── src/core/scope/index.ts
 ├── src/core/support/{brand,values}.ts
-├── ./types.ts, ./surface.ts, ./request-header.ts
+├── ./types.ts, ./surface.ts
 └── src/core/llm/index.ts
 
-src/core/session/{types,request-header,surface}.ts
+src/core/session/{types,surface}.ts
 └── src/core/support/*、src/core/llm/index.ts、同目录类型文件
 
 src/core/scope/index.ts      → @deepseek-ai/cordis
@@ -107,7 +107,7 @@ src/main.ts
             ├── ctx.systemPrompt.render()
             ├── ctx.tools.schemas()
             ├── ctx.sessions.prepare/enter/announce
-            ├── session.append(system/message, user/message, request/header)
+            ├── session.append(system/message, user/message)
             ├── ctx.llm.complete({ messages: session.deriveMessages() })
             │   └── DeepSeekAdapter.complete()
             │       └── fetch(/chat/completions)
