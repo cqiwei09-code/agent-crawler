@@ -19,7 +19,7 @@
 
 ## 对外接口
 
-- `ctx.llm.registerAdapter(adapter)`：注册一个 `LlmAdapter`。
+- `ctx.llm.registerAdapter(adapter)`：注册当前 provider 的单个 `LlmAdapter`。
 - `ctx.llm.complete(request)`：执行一次非流式调用，返回带
   `provider`/`model` 来源的 `AssistantMessage`。
 - `createSystemMessage`、`createUserMessage`、`createAssistantMessage`、
