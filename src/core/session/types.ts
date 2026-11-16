@@ -202,17 +202,8 @@ export interface SessionEventMap {
   'user/message': UserMessage
   /**
    * The rendered system prompt on the model-visible surface. The loop appends
-   * the first one as surface node 0 before the step's first `user/message`.
-   * A prepared in-history route can append nonempty changes in a continuing
-   * series. An incapable route, or a new series whose effective text differs,
-   * normalizes text to the first system node; a series start whose latest
-   * surviving node already holds the rendering leaves it in place.
-   * Normalization empties nonempty later nodes, then rewrites the head if
-   * needed, through logged per-node replacements. An empty rendering always
-   * clears all active system nodes, leaving no older instructions model-visible.
-   * Empty later nodes are dormant and project to no message; an empty head with
-   * no active later node records "no system prompt". Restored nonempty text follows
-   * the same route and series rule; empty nodes never restore older text.
+   * it as surface node 0 before the first user message. An empty rendering
+   * records "no system prompt".
    */
   'system/message': { turn: number; step: number; message: SystemMessage }
   /**
@@ -290,9 +281,7 @@ export type SessionEventType = keyof SessionEventMap
 
 /**
  * The subset of {@link SessionEventType} values whose events produce LLM
- * messages and are eligible to appear on the ordered surface. Only these
- * event types may carry {@link SurfaceOp}; system, user, and tool events may also cite
- * earlier sources through {@link SessionEvent.sourceEventSeqs}.
+ * messages and are eligible to appear on the ordered surface.
  */
 export type SurfaceEventType =
   | 'system/message'
@@ -303,36 +292,16 @@ export type SurfaceEventType =
 /** A message-producing event carrying its required surface operation. */
 export type SurfaceEvent = SessionEvent<SurfaceEventType>
 
-/**
- * How a session event entered the ordered surface. Only valid on
- * {@link SurfaceEventType} events.
- *
- * - `'append'`: added to the tail — normal path for user/assistant/tool
- *   messages.
- * - `{ op: 'replace', startSeq, endSeq }`: replaces surface nodes from `startSeq`
- *   (inclusive) through `endSeq` (inclusive) with this node. Both must exist as
- *   surface nodes in the current surface. `startSeq === endSeq` replaces a single
- *   node. The node's {@link SessionEvent.sourceEventSeqs} must include every
- *   shadowed surface node. Used by compaction; any surface-replacing producer
- *   may use it.
- */
-export type SurfaceOp =
-  | 'append'
-  | { op: 'replace'; startSeq: SessionSeq; endSeq: SessionSeq }
+/** How a message-producing session event enters the append-only surface. */
+export type SurfaceOp = 'append'
 
 /**
- * Surface placement and cited source-event seqs for {@link Session.append}. Required on
+ * Surface placement for {@link Session.append}. Required on
  * message-producing events and forbidden on log-only events.
  */
-export type SurfaceIntent<T extends SurfaceEventType = SurfaceEventType> = {
+export type SurfaceIntent = {
   surfaceOp: SurfaceOp
-} & (T extends 'assistant/message' ? {
-  /** Assistant messages cannot cite source events. */
-  sourceEventSeqs?: never
-} : {
-  /** Complete non-empty set of known earlier source-event seqs. */
-  sourceEventSeqs?: SessionSeq[]
-})
+}
 
 /**
  * One immutable entry in the session log.
@@ -340,12 +309,11 @@ export type SurfaceIntent<T extends SurfaceEventType = SurfaceEventType> = {
  * A proper discriminated union over `type` (not independent `type`/`data`
  * unions), so `switch (event.type)` narrows `event.data` without casts.
  *
- * The {@link sourceEventSeqs} and {@link surfaceOp} fields are conditional:
- * they only exist on {@link SurfaceEventType} variants (`system/message`, `user/message`,
- * `assistant/message`, `tool/result`).
- * Non-surface events (boundary markers, attempts, errors) never carry
- * surface metadata — the compiler enforces this at `Session.append()`
- * call sites.
+ * The {@link surfaceOp} field is conditional: it only exists on
+ * {@link SurfaceEventType} variants (`system/message`, `user/message`,
+ * `assistant/message`, `tool/result`). Non-surface events (boundary markers,
+ * attempts, errors) never carry surface metadata — the compiler enforces this
+ * at `Session.append()` call sites.
  */
 export type SessionEvent<T extends SessionEventType = SessionEventType> = {
   [K in SessionEventType]: {
@@ -366,9 +334,8 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
      * inconvenience) rather than silently resuming a gutted session.
      */
     ignorable?: true
-  } & (K extends SurfaceEventType ? SurfaceIntent<K> : {
+  } & (K extends SurfaceEventType ? SurfaceIntent : {
     surfaceOp?: never
-    sourceEventSeqs?: never
   })
 }[T]
 

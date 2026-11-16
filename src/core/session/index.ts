@@ -198,7 +198,6 @@ function assertSessionEventEnvelope(value: unknown, index: number): asserts valu
       case 'time':
       case 'data':
       case 'surfaceOp':
-      case 'sourceEventSeqs':
       case 'ignorable':
         break
       default:
@@ -701,42 +700,35 @@ export class Session {
    *
    * @param type - The event type (key of {@link SessionEventMap}).
    * @param data - The event payload; must be JSON-serializable.
-   * @param opts - Surface metadata: `surfaceOp` controls how the event enters
-   *   the ordered surface; `sourceEventSeqs` lists the seq numbers of earlier
-   *   events this one derives from. REQUIRED for
-   *   {@link SurfaceEventType} events (every message-producing event must
-   *   declare how it joins the surface, the sole source of derived model
-   *   history) and rejected by the compiler for non-surface events. Assistant
-   *   messages cannot cite top-level source events.
+   * @param opts - Surface metadata: `surfaceOp` marks a message-producing
+   *   event as appended to the ordered surface. REQUIRED for
+   *   {@link SurfaceEventType} events and rejected by the compiler for
+   *   non-surface events.
    * @returns the logged event — its assigned `seq`/`time` plus the SNAPSHOT of
    *   `data` that entered the log, so reading `event.data` back sees the logged
    *   value, never the caller's still-mutable input.
    * @throws if a store-owned Session is unentered or its creation announcement
-   *   has not completed, or if `data` or surface
-   *   metadata is not losslessly JSON-serializable
-   *   (BigInt, function, symbol, undefined, negative zero, non-finite number,
-   *   circular reference, sparse array, or an exotic object such as
-   *   Map/Set/Date/class instance), or when the candidate violates the
-   *   tool-error consistency rule or the canonical surface contract (marker
-   *   shape and eligibility, unique earlier source-event references, positional
-   *   replacement validity, and complete shadowed-node coverage). One iterative
-   *   pass reads, validates, and
-   *   copies each nested value once, so a stateful getter cannot supply one value
-   *   to validation and another to storage. The event log is the durable source
-   *   of truth, so a bad event fails at the append site rather than later during
-   *   a backend flush. A synchronous internal dispatch validation failure or an
-   *   append reentered while this acceptance/publication boundary is open also
-   *   rejects before the log changes.
+   *   has not completed, or if `data` or surface metadata is not losslessly
+   *   JSON-serializable (BigInt, function, symbol, undefined, negative zero,
+   *   non-finite number, circular reference, sparse array, or an exotic object
+   *   such as Map/Set/Date/class instance), or when the candidate violates the
+   *   tool-error consistency rule or the surface marker/eligibility contract.
+   *   One iterative pass reads, validates, and copies each nested value once, so
+   *   a stateful getter cannot supply one value to validation and another to
+   *   storage. The event log is the durable source of truth, so a bad event
+   *   fails at the append site rather than later during a backend flush. A
+   *   synchronous internal dispatch validation failure or an append reentered
+   *   while this acceptance/publication boundary is open also rejects before the
+   *   log changes.
    */
   append<T extends SessionEventType>(
     type: T,
     data: SessionEventMap[T],
-    ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : []
+    ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent] : []
   ): SessionEvent<T> {
     this.publicationEntry()
     const surfaceOpts: SurfaceIntent | undefined = opts[0]
     const surfaceMetadata = {
-      ...surfaceOpts?.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: surfaceOpts.sourceEventSeqs },
       ...surfaceOpts?.surfaceOp === undefined ? {} : { surfaceOp: surfaceOpts.surfaceOp },
     }
     const dataSnapshot = snapshotJsonValue(data)
@@ -754,7 +746,7 @@ export class Session {
       seq: SessionSeq(this.log.length),
       time: Date.now(),
       data: dataSnapshot,
-      ...(surfaceMetadataSnapshot as { surfaceOp?: unknown; sourceEventSeqs?: unknown }),
+      ...(surfaceMetadataSnapshot as { surfaceOp?: unknown }),
     } as unknown as SessionEvent<T>)
     validateSessionEventData(event, `session event "${type}" at seq ${event.seq}`)
     this.commit(event as SessionEvent, entry)
@@ -840,34 +832,22 @@ export class Session {
   private derived: Message[] = []
   /** Surface position (nodes projected) the cache has reached. */
   private derivedNodes = 0
-  /** {@link SurfaceManager.contentGeneration} the cache was built under. */
-  private derivedGeneration = 0
 
   /**
    * Derive the LLM message history by walking the ordered sequences of
    * message-producing events maintained by `surfaceOp` markers. The
    * surface is the single source of derived history: every message-producing
-   * append records its `surfaceOp`, so a raw event with no marker (a chunk, a
-   * turn boundary) is correctly absent, and a compaction `replace` deletes the
-   * shadowed nodes from the derivation. The derivation rules are
-   * {@link deriveEventMessage}.
+   * append records its `surfaceOp`, so a raw event with no marker is correctly
+   * absent. The derivation rules are {@link deriveEventMessage}.
    *
-   * CACHED: pure tail growth costs O(new nodes); a replacement
-   * ({@link SessionSurface.contentGeneration}) rebuilds. The returned array is
-   * a fresh snapshot per call (later appends never grow an array a caller
-   * already holds); the `Message` objects in it are SHARED and **deep-frozen**.
+   * CACHED: pure tail growth costs O(new nodes). The returned array is a fresh
+   * snapshot per call (later appends never grow an array a caller already
+   * holds); the `Message` objects in it are SHARED and **deep-frozen**.
    * Unchanged content reuses frozen event data. Consumers cannot mutate the log.
    * @returns a fresh array of the shared, frozen derived history.
    */
   deriveMessages(): Message[] {
-    const surface = this.surface
-    const nodes = surface.nodes
-    const generation = surface.contentGeneration
-    if (generation !== this.derivedGeneration) {
-      this.derived = []
-      this.derivedNodes = 0
-      this.derivedGeneration = generation
-    }
+    const nodes = this.surface.nodes
     for (const seq of nodes.slice(this.derivedNodes)) {
       // Surface sequences are built from this.log — seq is always a valid
       // index by construction. The non-null assertion expresses that invariant.

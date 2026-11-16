@@ -100,315 +100,85 @@ export function validateSessionEventData(
   }
 }
 
-/** One replacement operation observed while folding a session surface. */
-interface SurfaceFoldReplacement {
-  /** Seq of the event that replaced the prior surface range. */
-  seq: SessionSeq
-  /** Declared inclusive start seq of the replaced surface range. */
-  start: SessionSeq
-  /** Declared inclusive end seq of the replaced surface range. */
-  end: SessionSeq
-  /** Actual surface entries removed by the operation, in surface order. */
-  shadowedSeqs: SessionSeq[]
-}
-
 /** Readonly live projection of the message-producing session events. */
 export interface SessionSurface {
   /** Current surface event sequences in model-visible order. */
   readonly nodes: readonly SessionSeq[]
-  /** Monotonic count of committed positional replacements. */
-  readonly replaceGeneration: number
-  /** Monotonic count of committed replacements. */
-  readonly contentGeneration: number
 }
 
-/** Mutable state shared by complete and incremental folds. */
+/** Mutable state shared by incremental folds. */
 interface SurfaceFoldState {
   nodes: SessionSeq[]
-  replaceGeneration: number
-  contentGeneration: number
-}
-
-/** A validated replacement transition that has not mutated fold state yet. */
-interface SurfaceReplacePlan extends SurfaceFoldReplacement {
-  kind: 'replace'
-  startIdx: number
-  endIdx: number
 }
 
 /** One validated surface transition that has not mutated fold state yet. */
-type SurfacePlan =
-  | { kind: 'append'; seq: SessionSeq }
-  | SurfaceReplacePlan
+type SurfacePlan = { kind: 'append'; seq: SessionSeq }
 
 /** Create an empty surface fold state. */
 function createFoldState(): SurfaceFoldState {
-  return { nodes: [], replaceGeneration: 0, contentGeneration: 0 }
-}
-
-/** Whether a runtime value is a non-negative safe event sequence. */
-function isEventSeq(value: unknown): value is SessionSeq {
-  return typeof value === 'number'
-    && Number.isSafeInteger(value)
-    && value >= 0
-    && !Object.is(value, -0)
-}
-
-/** Whether a runtime value is the exact positional-replacement shape. */
-function isReplaceOp(value: object): value is Extract<SurfaceOp, { op: 'replace' }> {
-  const op = value as Record<string, unknown>
-  return Object.keys(op).length === 3
-    && Object.hasOwn(op, 'op')
-    && Object.hasOwn(op, 'startSeq')
-    && Object.hasOwn(op, 'endSeq')
-    && op['op'] === 'replace'
-    && isEventSeq(op['startSeq'])
-    && isEventSeq(op['endSeq'])
+  return { nodes: [] }
 }
 
 /** Validate event-local surface eligibility and return its operation. */
 function surfaceOpOf(event: SessionEvent): SurfaceOp | undefined {
-  const raw: { surfaceOp?: unknown; sourceEventSeqs?: unknown } = event
+  const raw: { surfaceOp?: unknown } = event
   if (!isSurfaceEligibleType(event.type)) {
     // Unknown ignorable records retain opaque metadata without affecting history.
     if (!KNOWN_SESSION_EVENT_TYPES.has(event.type) && event.ignorable === true) return
     if (raw.surfaceOp !== undefined) {
       throw new Error(`session event "${event.type}" is not surface-eligible and cannot carry surfaceOp`)
     }
-    if (raw.sourceEventSeqs !== undefined) {
-      throw new Error(`session event "${event.type}" is not surface-eligible and cannot carry sourceEventSeqs`)
-    }
     return
   }
-  const op = raw.surfaceOp
-  if (op === undefined) {
-    throw new Error(`session event "${event.type}" is surface-eligible and requires a surfaceOp marker`)
-  }
-  if (op === 'append') return op
-  if (op === null || typeof op !== 'object' || Array.isArray(op)) {
+  if (raw.surfaceOp !== 'append') {
     throw new Error(`session event "${event.type}" carries an invalid surfaceOp`)
   }
-  if (!isReplaceOp(op)) {
-    throw new Error(`session event "${event.type}" carries an invalid replace surfaceOp`)
-  }
-  return op
-}
-
-/** Validate cited source-event seqs against prior log entries and the replacement range. */
-function assertSourceEventReferences(
-  event: SessionEvent,
-  shadowedSeqs: readonly SessionSeq[],
-): void {
-  const raw: unknown = event.sourceEventSeqs
-  if (event.type === 'assistant/message' && raw !== undefined) {
-    throw new Error('assistant/message cannot carry sourceEventSeqs')
-  }
-  const sources = new Set<SessionSeq>()
-  if (raw !== undefined) {
-    if (!Array.isArray(raw)) {
-      throw new Error(`sourceEventSeqs on event at seq ${event.seq} must be an array when present`)
-    }
-    if (raw.length === 0) {
-      throw new Error('sourceEventSeqs must not be empty')
-    }
-    let nonEarlierSource: SessionSeq | undefined
-    for (const source of raw) {
-      if (!isEventSeq(source)) {
-        throw new Error(`session event "${event.type}" sourceEventSeqs must densely contain non-negative safe integers`)
-      }
-      sources.add(source)
-      if (nonEarlierSource === undefined && source >= event.seq) nonEarlierSource = source
-    }
-    if (sources.size !== raw.length) {
-      throw new Error('sourceEventSeqs must not contain duplicates')
-    }
-    if (nonEarlierSource !== undefined) {
-      throw new Error(`sourceEventSeqs must reference earlier events: ${nonEarlierSource} >= current seq ${event.seq}`)
-    }
-  }
-  const missing = shadowedSeqs.filter(seq => !sources.has(seq))
-  if (missing.length > 0) {
-    throw new Error(`surface replace: sourceEventSeqs must include every shadowed surface node; missing ${missing.join(', ')}`)
-  }
+  return 'append'
 }
 
 /**
  * Validate one event's surface metadata without checking membership in a log or surface.
- * @param event - event whose marker and source sequence values are inspected.
+ * @param event - event whose marker is inspected.
  * Unknown ignorable records retain opaque metadata and never change the surface.
- * @returns the validated operation, or undefined for a log-only or unknown ignorable event.
- * @throws when metadata violates event-local eligibility, marker, or source-sequence rules.
+ * @returns the validated append operation, or undefined for a log-only or unknown ignorable event.
+ * @throws when metadata violates event-local eligibility or marker rules.
  */
 export function validateSurfaceMetadata(event: SessionEvent): SurfaceOp | undefined {
-  const op = surfaceOpOf(event)
-  if (op !== undefined && op !== 'append'
-    && (op.startSeq >= event.seq || op.endSeq >= event.seq)) {
-    throw new Error(`surface replace at seq ${event.seq}: startSeq and endSeq must reference earlier events`)
-  }
-  if (op !== undefined) assertSourceEventReferences(event, [])
-  return op
+  return surfaceOpOf(event)
 }
 
-/** Locate one replacement range without mutating the current fold state. */
-function replacementRange(
-  state: SurfaceFoldState,
-  op: Extract<SurfaceOp, { op: 'replace' }>,
-): Pick<SurfaceReplacePlan, 'startIdx' | 'endIdx' | 'shadowedSeqs'> {
-  const startIdx = state.nodes.indexOf(op.startSeq)
-  if (startIdx === -1) {
-    throw new Error(`surface replace: start seq ${op.startSeq} not found in surface`)
-  }
-  const endIdx = state.nodes.indexOf(op.endSeq)
-  if (endIdx === -1) {
-    throw new Error(`surface replace: end seq ${op.endSeq} not found in surface`)
-  }
-  if (startIdx > endIdx) {
-    throw new Error(`surface replace: start seq ${op.startSeq} (index ${startIdx}) is after end seq ${op.endSeq} (index ${endIdx})`)
-  }
-  return {
-    startIdx,
-    endIdx,
-    shadowedSeqs: state.nodes.slice(startIdx, endIdx + 1),
-  }
-}
-
-/**
- * Deep structural equality over the session-event JSON value domain
- * (null/boolean/number/string, arrays, plain objects). Replaces
- * `node:util`'s isDeepStrictEqual to keep this module browser-safe.
- */
-function isDeepEqualJson(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-    return a.every((item, i) => isDeepEqualJson(item, b[i]))
-  }
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  const aKeys = Object.keys(a)
-  const bRecord = b as Record<string, unknown>
-  if (aKeys.length !== Object.keys(b).length) return false
-  return aKeys.every(key => Object.hasOwn(b, key) && isDeepEqualJson((a as Record<string, unknown>)[key], bRecord[key]))
-}
-
-/** Restrict a tool-result replacement to one current result's content. */
-function assertToolResultRewrite(
-  event: SessionEvent,
-  shadowedSeqs: readonly SessionSeq[],
-  events: readonly SessionEvent[],
-  baseSeq: SessionLogOffset,
-): void {
-  if (event.type !== 'tool/result') return
-  if (shadowedSeqs.length !== 1) {
-    throw new Error('tool/result surface replacement must rewrite exactly one current node')
-  }
-  for (const originalSeq of shadowedSeqs) {
-    const original = events[originalSeq - baseSeq]
-    if (original?.type !== 'tool/result') {
-      throw new Error('tool/result surface replacement must target a current tool/result')
-    }
-    const originalRest = { ...original.data } as Record<string, unknown>
-    const replacementRest = { ...event.data } as Record<string, unknown>
-    originalRest['message'] = {
-      ...original.data.message,
-      content: null,
-    }
-    replacementRest['message'] = {
-      ...event.data.message,
-      content: null,
-    }
-    if (!isDeepEqualJson(originalRest, replacementRest)) {
-      throw new Error('tool/result surface replacement may change only content')
-    }
-  }
-}
-
-/**
- * Protect the system prompt at surface node 0. A replacement covering node 0
- * while that node is a `system/message` must itself be a `system/message` over
- * exactly that node; later system nodes carry no protection and a compaction
- * range may shadow them.
- */
-function assertSystemHeadRewrite(
-  event: SessionEvent,
-  state: SurfaceFoldState,
-  startIdx: number,
-  shadowedSeqs: readonly SessionSeq[],
-  events: readonly SessionEvent[],
-  baseSeq: SessionLogOffset,
-): void {
-  if (startIdx !== 0) return
-  const head = events[state.nodes[0] as number - baseSeq]
-  if (head?.type !== 'system/message') return
-  if (event.type !== 'system/message' || shadowedSeqs.length !== 1) {
-    throw new Error('surface replace: node 0 holds the system prompt and may be rewritten only by a system/message over exactly that node')
-  }
-}
-
-/** Validate one event at its replay boundary and prepare its atomic fold transition. */
+/** Validate one event at its replay boundary and prepare its fold transition. */
 function planSurfaceEvent(
-  state: SurfaceFoldState,
   event: SessionEvent,
   expectedSeq: SessionSeq,
-  events: readonly SessionEvent[],
-  baseSeq: SessionLogOffset,
 ): SurfacePlan | undefined {
   if (event.seq !== expectedSeq) {
     throw new Error(`session event seq ${event.seq} is not contiguous; expected ${expectedSeq}`)
   }
   const surfaceOp = validateSurfaceMetadata(event)
   if (surfaceOp === undefined) return
-  if (surfaceOp === 'append') {
-    return { kind: 'append', seq: event.seq }
-  }
-  const range = replacementRange(state, surfaceOp)
-  assertSourceEventReferences(event, range.shadowedSeqs)
-  assertToolResultRewrite(event, range.shadowedSeqs, events, baseSeq)
-  assertSystemHeadRewrite(event, state, range.startIdx, range.shadowedSeqs, events, baseSeq)
-  return {
-    kind: 'replace',
-    seq: event.seq,
-    start: surfaceOp.startSeq,
-    end: surfaceOp.endSeq,
-    ...range,
-  }
+  return { kind: 'append', seq: event.seq }
 }
 
-/** Apply one event and return replacement metadata only when one occurred. */
+/** Apply one event to the append-only surface. */
 function applySurfaceEvent(
   state: SurfaceFoldState,
   event: SessionEvent,
   expectedSeq: SessionSeq,
-  events: readonly SessionEvent[],
-  baseSeq: SessionLogOffset,
-): SurfaceFoldReplacement | undefined {
-  const plan = planSurfaceEvent(state, event, expectedSeq, events, baseSeq)
-  return applySurfacePlan(state, plan)
+): void {
+  applySurfacePlan(state, planSurfaceEvent(event, expectedSeq))
 }
 
 /** Commit one previously validated surface transition. */
 function applySurfacePlan(
   state: SurfaceFoldState,
   plan: SurfacePlan | undefined,
-): SurfaceFoldReplacement | undefined {
-  if (plan?.kind === 'append') {
-    state.nodes.push(plan.seq)
-  } else if (plan?.kind === 'replace') {
-    state.nodes.splice(plan.startIdx, plan.endIdx - plan.startIdx + 1, plan.seq)
-    state.replaceGeneration += 1
-    state.contentGeneration += 1
-  }
-  if (plan?.kind !== 'replace') return
-  return {
-    seq: plan.seq,
-    start: plan.start,
-    end: plan.end,
-    shadowedSeqs: plan.shadowedSeqs,
-  }
+): void {
+  if (plan?.kind === 'append') state.nodes.push(plan.seq)
 }
 
 /** Incremental ordered surface view and append-boundary validator. */
 export class SurfaceManager implements SessionSurface {
-  /** Shared transition state; replacement history is not retained. */
   private _state = createFoldState()
   /** Last processed absolute seq. */
   private _lastProcessedSeq: SessionSeqCursor
@@ -436,20 +206,8 @@ export class SurfaceManager implements SessionSurface {
     this._pendingPlan = {
       event,
       expectedSeq,
-      plan: planSurfaceEvent(this._state, event, expectedSeq, this.log, this.baseSeq),
+      plan: planSurfaceEvent(event, expectedSeq),
     }
-  }
-
-  /** Monotonic count of folded positional replacements. */
-  get replaceGeneration(): number {
-    if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
-    return this._state.replaceGeneration
-  }
-
-  /** Monotonic count of committed changes to existing model-visible content. */
-  get contentGeneration(): number {
-    if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
-    return this._state.contentGeneration
   }
 
   /**
@@ -479,7 +237,7 @@ export class SurfaceManager implements SessionSurface {
       if (pending?.event === event && pending.expectedSeq === seq) {
         applySurfacePlan(this._state, pending.plan)
       } else {
-        applySurfaceEvent(this._state, event, SessionSeq(seq), this.log, this.baseSeq)
+        applySurfaceEvent(this._state, event, SessionSeq(seq))
       }
       if (pending !== undefined && pending.expectedSeq <= seq) this._pendingPlan = undefined
       this._lastProcessedSeq = SessionSeq(seq)
