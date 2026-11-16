@@ -17,7 +17,7 @@ import { scopeOf, scopeTarget } from '../scope/index.ts'
 import type { Scoped } from '../scope/index.ts'
 import type { Message } from '../llm/index.ts'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
-import type { CreateSessionOptions, PluginRecord, PluginRecordMap, PluginRecordType, PrepareSessionOptions, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
+import type { CreateSessionOptions, PrepareSessionOptions, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
 import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
 import type { SessionSurface } from './surface.ts'
 
@@ -359,88 +359,6 @@ interface SessionEntry {
 const attachments = new WeakMap<Session, SessionEntry | null>()
 
 /**
- * Grammar of a {@link PluginRecordType}: `plugin:` followed by
- * slash-separated segments of lowercase letters, digits, `.`, `_`, and `-`,
- * each segment starting with a letter or digit.
- */
-const PLUGIN_RECORD_TYPE = /^plugin:[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/u
-
-/**
- * Whether one event type name follows the plugin record grammar.
- * @param type - an event type name.
- * @returns whether the name is a {@link PluginRecordType}.
- */
-function isPluginRecordType(type: string): type is PluginRecordType {
-  return PLUGIN_RECORD_TYPE.test(type)
-}
-
-/**
- * Type one constructed plugin record as a log event after checking its type
- * against the plugin record grammar. A restored Session already holds events
- * whose types are outside `SessionEventMap` when they are marked ignorable;
- * a plugin record is such an event.
- * @param value - the frozen record envelope built by {@link Session}.
- * @throws when the record type is outside the plugin record grammar.
- */
-function assertPluginRecordEvent(value: unknown): asserts value is SessionEvent {
-  const { type } = value as { readonly type: string }
-  if (!isPluginRecordType(type)) {
-    throw new Error(`plugin record type "${type}" must be "plugin:" followed by lowercase slash-separated segments`)
-  }
-}
-
-/** Module-private access to {@link Session}'s record commit, assigned once by its static block. */
-let commitPluginRecord: (session: Session, type: PluginRecordType, data: unknown) => SessionSeq
-
-/**
- * Append one experimental plugin record: an event marked `ignorable` whose
- * type is declared in {@link PluginRecordMap}, outside {@link SessionEventMap}.
- * The plugin record catalog lists it separately from released event schemas.
- * A reader that does not recognize the type retains and skips the record, which never
- * enters the model-visible surface, and resume carries it with the rest
- * of the log. A Session format migration retains records on a best-effort
- * basis, so a record holds plugin-owned state that its owner can lose without
- * changing how the rest of the log is interpreted.
- *
- * Only production source under `packages/experimental/` may call this
- * function; the `verify-plugin-record-callers` gate rejects any other
- * production caller in this repository. Read records back with
- * {@link pluginRecordOf}.
- * @param session - the Session whose log receives the record.
- * @param type - declared record name: `plugin:` followed by slash-separated
- *   segments of lowercase letters, digits, `.`, `_`, and `-`, each starting
- *   with a letter or digit.
- * @param data - JSON payload, snapshotted before it enters the log.
- * @returns the sequence number of the committed record.
- * @throws when a store-owned Session is unentered or its creation announcement
- *   has not completed, when `type` is outside
- *   that grammar, when `data` is not losslessly
- *   JSON-serializable, or when the call reenters another append's publication;
- *   a rejected record does not change the log.
- */
-export function appendPluginRecord<K extends Extract<keyof PluginRecordMap, PluginRecordType>>(
-  session: Session,
-  type: K,
-  data: NoInfer<PluginRecordMap[K]>,
-): SessionSeq {
-  return commitPluginRecord(session, type, data)
-}
-
-/**
- * Read one committed event as a plugin record. The V3-to-V4 format edge also
- * renames each unknown ignorable V3 event into the `plugin:` namespace, so an
- * owner names its records under its own package name and validates `data`.
- * @param event - any committed Session event, live or restored.
- * @returns the record, or undefined when the event is not an ignorable event
- *   whose type follows the plugin record grammar.
- */
-export function pluginRecordOf(event: SessionEvent): PluginRecord | undefined {
-  const type: string = event.type
-  if (event.ignorable !== true || !isPluginRecordType(type)) return undefined
-  return { type, seq: event.seq, time: event.time, data: event.data }
-}
-
-/**
  * An event-sourced session: an append-only log of {@link SessionEvent}s.
  *
  * Plain class (not a Service) — create live instances via
@@ -742,35 +660,6 @@ export class Session {
     validateSessionEventData(event, `session event "${type}" at seq ${event.seq}`)
     this.commit(event as SessionEvent, entry)
     return event
-  }
-
-  static {
-    commitPluginRecord = (session, type, data) => session.#appendRecord(type, data)
-  }
-
-  /**
-   * Commit one plugin record; {@link appendPluginRecord} is the only caller.
-   * @param type - record type, checked against the plugin record grammar.
-   * @param data - JSON payload, snapshotted before it enters the log.
-   * @returns the record's sequence number.
-   */
-  #appendRecord(type: PluginRecordType, data: unknown): SessionSeq {
-    this.publicationEntry()
-    const dataSnapshot = snapshotJsonValue(data)
-    if (dataSnapshot === undefined) {
-      throw new Error(`plugin record "${type}" carries non-JSON-serializable data`)
-    }
-    const entry = this.publicationEntry()
-    const record: unknown = deepFreeze({
-      type,
-      seq: SessionSeq(this.log.length),
-      time: Date.now(),
-      data: dataSnapshot,
-      ignorable: true,
-    })
-    assertPluginRecordEvent(record)
-    this.commit(record, entry)
-    return record.seq
   }
 
   /**
