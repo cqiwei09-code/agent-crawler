@@ -81,7 +81,7 @@ interface WireResponse {
   usage?: WireUsage
 }
 
-/** Read the visible text of a message; reasoning blocks stay provider-neutral. */
+/** Read the visible text of a message. */
 function textOf(content: readonly ContentBlock[]): string {
   return content
     .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
