@@ -7,7 +7,6 @@ import type {
   AssistantMessage,
   ToolCallId,
   SystemMessage,
-  SystemPromptUpdate,
   TokenUsage,
   ToolResultMessage,
   UserMessage,
@@ -187,18 +186,6 @@ export type PrepareSessionOptions =
   | (CreateSessionOptions & { readonly eventState?: undefined })
   | RestoredSessionOptions
 
-/** Registration-bound metadata for one resolved model route. */
-export interface RequestContext {
-  /** Registered provider route the metadata belongs to. */
-  provider: string
-  /** Provider-owned model id the metadata belongs to. */
-  model: string
-  /** Maximum combined request and response context in tokens, when advertised. */
-  contextWindow?: number
-  /** `'in-history'` when the route reads the latest `system` message at any position as the effective system prompt. */
-  systemPromptUpdate?: SystemPromptUpdate
-}
-
 /**
  * The merge-extensible, append-only source of truth for an agent interaction.
  * Message history is derived from this log. Every event is lossless JSON and
@@ -271,11 +258,6 @@ export interface SessionEventMap {
     error?: { name: string; code: string; reason?: string }
     meta?: JsonValue
   }
-  /**
-   * Route metadata for the next request, logged only when the route, capacity,
-   * or system prompt update mode changes.
-   */
-  'request/context': RequestContext
   /**
    * Separates inherited or restored history from later lifecycle-owned work.
    * This log-only marker need not be at {@link Session.firstLiveSeq}: a fork

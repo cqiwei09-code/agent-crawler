@@ -17,7 +17,6 @@ export type {
 export { LlmService } from './runtime.ts'
 export type {
   ContentBlock,
-  SystemPromptUpdate,
   TokenUsage,
   ToolCallBlock,
   ToolSchema,

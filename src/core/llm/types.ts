@@ -80,9 +80,6 @@ export interface TokenUsage {
   reasoningTokens?: number
 }
 
-/** Declared mid-conversation system prompt handling. */
-export type SystemPromptUpdate = 'in-history'
-
 /**
  * JSON-schema description of a tool, as sent to the model.
  *

@@ -18,7 +18,7 @@ import { scopeOf, scopeTarget } from '../scope/index.ts'
 import type { Scoped } from '../scope/index.ts'
 import type { Message } from '../llm/index.ts'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
-import type { CreateSessionOptions, PluginRecord, PluginRecordMap, PluginRecordType, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
+import type { CreateSessionOptions, PluginRecord, PluginRecordMap, PluginRecordType, PrepareSessionOptions, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
 import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
 import type { SessionSurface } from './surface.ts'
 
@@ -834,25 +834,6 @@ export class Session {
         if (entry.detachRequested && entry.announcement !== 'dispatching') entry.detach()
       }
     }
-  }
-
-  /** Cached fold of `request/context` events. */
-  private contextFold: RequestContext | undefined
-  private contextFoldSeq = 0
-
-  /**
-   * Return the latest resolved route metadata, or `undefined` before the first
-   * `request/context` event. Each event is folded once.
-   * @returns the latest immutable route metadata.
-   */
-  requestContext(): RequestContext | undefined {
-    if (this.contextFoldSeq < this.log.length) {
-      for (const event of this.log.slice(this.contextFoldSeq)) {
-        if (event.type === 'request/context') this.contextFold = deepFreeze({ ...event.data })
-      }
-      this.contextFoldSeq = this.log.length
-    }
-    return this.contextFold
   }
 
   /** The derived-message cache: frozen messages, extended per unseen node. */
