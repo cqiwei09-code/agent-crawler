@@ -13,7 +13,7 @@ ctx.webSearch  → provider 注册、选择和 fallback
 web_search     → 参数校验、调用 ctx.webSearch、格式化结果
 ```
 
-当前标准 preset 使用 Tavily 作为主 provider，DeepSeek Search 作为可重试错误
+当前标准 preset 使用 DeepSeek Search 作为主 provider，Tavily 作为可重试错误
 的 fallback。两套 HTTP 协议分别见 [tavily.md](tavily.md) 和本文 DeepSeek
 映射章节。
 
@@ -26,6 +26,9 @@ web_search     → 参数校验、调用 ctx.webSearch、格式化结果
 - 不聚合多个后端的结果；
 - 工具结果只作为候选来源，正文证据继续由 `web_fetch` 获取；
 - Core 的 `ctx.tools` 注册表和 Agent Loop 不需要修改。
+
+`web_fetch` 使用同一套 provider + fallback 结构，设计见
+[web-fetch.md](web-fetch.md)。
 
 ## 2. 为什么放在 plugins
 
@@ -108,7 +111,10 @@ flowchart TD
 
     subgraph Core[Core]
         R[core/tools/registry.ts]
-        F[src/tools/web-fetch.ts]
+    end
+
+    subgraph Tools[Tool Plugins]
+        F[plugins/web-fetch]
     end
 
     subgraph Websearch[Websearch Plugin]
@@ -126,6 +132,7 @@ flowchart TD
     P --> W
     P --> D
     P --> V
+    P --> F
     W -->|ctx.webSearch.search| S
     S --> FB
     S --> D
@@ -133,7 +140,6 @@ flowchart TD
     FB --> T
     R -.->|ctx.tools| W
     F -.->|ctx.tools| R
-    M --> F
 ```
 
 依赖约束：
@@ -379,8 +385,8 @@ provider 选择与 fallback 由 [src/core/preset/standard.yml](../src/core/prese
 - id: web-search-service
   name: web-search-service
   config:
-    provider: tavily
-    fallback: deepseek
+    provider: deepseek
+    fallback: tavily
 
 - id: web-search-tavily
   name: web-search-tavily
@@ -477,12 +483,11 @@ DeepSeek Search 使用 OpenAI-compatible 错误格式：
 - 来源白名单执行；
 - 搜索结果缓存；
 - `ori_question` / `localization`；
-- 真实 API 的 CI 测试；
-- DeepSeek Fetch API 替换现有 `web_fetch`。
+- 真实 API 的 CI 测试。
 
 ## 13. 当前约定
 
-- 当前标准 preset 使用 Tavily 主搜索、DeepSeek fallback；
+- 当前标准 preset 使用 DeepSeek 主搜索、Tavily fallback；
 - provider 选择与 fallback 由 `src/core/preset/standard.yml` 控制；
 - `count` 默认 10，范围 1–50；Tavily 单次最多返回 20 条；
 - `need_content` 默认 false，但允许模型主动开启；

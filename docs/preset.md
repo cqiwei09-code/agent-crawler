@@ -22,6 +22,7 @@ Preset 只管理“插件”：
 tool-web-search 插件 → 注册 web_search
 tool-web-fetch 插件  → 注册 web_fetch
 web-search-tavily   → 向 ctx.webSearch 注册 Tavily provider
+web-fetch-deepseek  → 向 ctx.webFetch 注册 DeepSeek Fetch provider
 ```
 
 所以 preset 不需要知道任何工具名。
@@ -49,6 +50,15 @@ src/plugins/websearch/
 └── backends/
     ├── deepseek.ts   # DeepSeek provider 插件
     └── tavily.ts     # Tavily provider 插件
+
+src/plugins/web-fetch/
+├── service.ts        # ctx.webFetch：provider 注册与选择
+├── tool.ts           # 注册 web_fetch
+├── types.ts          # FetchBackend / FetchResult / FetchError
+├── fallback.ts       # 可重试错误的 fallback
+└── backends/
+    ├── deepseek.ts   # DeepSeek Fetch provider 插件
+    └── http.ts       # 直接 HTTP provider 插件
 ```
 
 `src/core/tools`、`src/core/agent-loop`、`src/core/llm` 等现有 Core 文件没有修改。
@@ -64,8 +74,8 @@ plugins:
   - id: web-search-service
     name: web-search-service
     config:
-      provider: tavily
-      fallback: deepseek
+      provider: deepseek
+      fallback: tavily
 
   - id: web-search-tavily
     name: web-search-tavily
@@ -78,6 +88,21 @@ plugins:
     config:
       apiKeyEnv: DEEPSEEK_API_KEY
       baseURLEnv: DEEPSEEK_BASE_URL
+
+  - id: web-fetch-service
+    name: web-fetch-service
+    config:
+      provider: deepseek
+      fallback: http
+
+  - id: web-fetch-deepseek
+    name: web-fetch-deepseek
+    config:
+      apiKeyEnv: DEEPSEEK_API_KEY
+      baseURLEnv: DEEPSEEK_BASE_URL
+
+  - id: web-fetch-http
+    name: web-fetch-http
 
   - id: tool-web-search
     name: tool-web-search
@@ -129,8 +154,9 @@ sequenceDiagram
     Main->>Main: runTopic / runTui
 ```
 
-`main.ts` 不再直接 import `websearch`、`web-fetch` 或 `read-file`。  
-它只负责加载宿主服务、读取 preset、挂载 preset，然后启动 CLI/TUI。
+`main.ts` 不再直接 import `websearch`、`web-fetch` 等能力插件或
+`read-file` 工具。它只负责加载宿主服务、读取 preset、挂载 preset，然后启动
+CLI/TUI。
 
 ## 5. YAML 是怎么被加载的
 
@@ -172,6 +198,9 @@ const modules = {
   'web-search-service': ...,
   'web-search-deepseek': ...,
   'web-search-tavily': ...,
+  'web-fetch-service': ...,
+  'web-fetch-deepseek': ...,
+  'web-fetch-http': ...,
   'tool-web-search': ...,
   'tool-web-fetch': ...,
   'tool-read-file': ...,
@@ -319,6 +348,9 @@ TUI 只负责显示工具调用行，不需要知道搜索后端。
 - `web-search-service`
 - `web-search-tavily`
 - `web-search-deepseek`
+- `web-fetch-service`
+- `web-fetch-deepseek`
+- `web-fetch-http`
 - `tool-web-search`
 - `tool-web-fetch`
 - `tool-read-file`
@@ -335,18 +367,32 @@ web_search, web_fetch, read_file
 tavily, deepseek
 ```
 
+`ctx.webFetch.list()` 包含：
+
+```text
+deepseek, http
+```
+
 当前 `web-search-service` 配置：
 
 ```yaml
-provider: tavily
-fallback: deepseek
+provider: deepseek
+fallback: tavily
+```
+
+当前 `web-fetch-service` 配置：
+
+```yaml
+provider: deepseek
+fallback: http
 ```
 
 所以：
 
-- 搜索优先走 Tavily；
-- 只有可重试错误才切到 DeepSeek；
-- provider 配置分别从 `TAVILY_API_KEY` / `DEEPSEEK_API_KEY` 环境变量读取密钥。
+- 搜索优先走 DeepSeek，只有可重试错误才切到 Tavily；
+- 抓取优先走 DeepSeek Fetch，只有可重试错误才切到直接 HTTP；
+- provider 配置分别从 `TAVILY_API_KEY` / `DEEPSEEK_API_KEY` 环境变量读取密钥；
+  HTTP 抓取不需要密钥。
 
 ## 12. 如何禁用插件
 
@@ -375,6 +421,9 @@ fallback: deepseek
 ```
 
 后续可以增加 group 或 bundle，把这一组作为一个整体启停。
+
+`web_fetch` 同理：`web-fetch-service`、`web-fetch-deepseek`、`web-fetch-http`
+和 `tool-web-fetch` 是一组；只禁用 `tool-web-fetch` 只会移除工具本身。
 
 ## 13. 当前限制
 
@@ -420,6 +469,13 @@ fallback: deepseek
 - fallback；
 - 不可重试错误不触发 fallback。
 
+`test/web-fetch.test.ts` 覆盖：
+
+- DeepSeek Fetch provider 请求和结果映射；
+- DeepSeek 可重试错误切到 HTTP provider；
+- 不可重试错误不触发 fallback；
+- HTTP provider 的 HTML 提取和 URL 校验。
+
 ## 15. 与官方 DSH 的对应关系
 
 | 官方 DSH | 本项目 |
@@ -428,8 +484,8 @@ fallback: deepseek
 | `packages/preset/agent-preset` | `src/core/preset/standard.yml` |
 | bundle preset YAML | `src/core/preset/standard.yml` |
 | Cordis Loader | `src/app/preset-loader.ts` + `preset-resolver.ts` |
-| `dsh-tool-web` | `src/plugins/websearch/tool.ts` |
-| `ctx.web` | `ctx.webSearch` |
+| `dsh-tool-web` | `src/plugins/websearch/tool.ts` + `src/plugins/web-fetch/tool.ts` |
+| `ctx.web` | `ctx.webSearch` + `ctx.webFetch` |
 | `dsh-web-search-deepseek` | `src/plugins/websearch/backends/deepseek.ts` |
 | `dsh-web-search-deepseek` 的替代后端 | `src/plugins/websearch/backends/tavily.ts` |
 

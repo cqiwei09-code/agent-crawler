@@ -195,8 +195,8 @@ Provider 选择和 fallback 由 [src/core/preset/standard.yml](../src/core/prese
 - id: web-search-service
   name: web-search-service
   config:
-    provider: tavily
-    fallback: deepseek
+    provider: deepseek
+    fallback: tavily
 
 - id: web-search-tavily
   name: web-search-tavily

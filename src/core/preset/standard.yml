@@ -10,8 +10,8 @@ plugins:
   - id: web-search-service
     name: web-search-service
     config:
-      provider: tavily
-      fallback: deepseek
+      provider: deepseek
+      fallback: tavily
 
   - id: web-search-tavily
     name: web-search-tavily
@@ -24,6 +24,21 @@ plugins:
     config:
       apiKeyEnv: DEEPSEEK_API_KEY
       baseURLEnv: DEEPSEEK_BASE_URL
+
+  - id: web-fetch-service
+    name: web-fetch-service
+    config:
+      provider: deepseek
+      fallback: http
+
+  - id: web-fetch-deepseek
+    name: web-fetch-deepseek
+    config:
+      apiKeyEnv: DEEPSEEK_API_KEY
+      baseURLEnv: DEEPSEEK_BASE_URL
+
+  - id: web-fetch-http
+    name: web-fetch-http
 
   - id: tool-web-search
     name: tool-web-search

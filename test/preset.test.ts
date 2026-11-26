@@ -4,6 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { PresetRegistry } from '../src/core/preset/index.ts'
 import { ToolRegistry } from '../src/core/tools/registry.ts'
 import { loadPresetFile, parsePreset } from '../src/app/preset-loader.ts'
+import { resolvePresetPlugin } from '../src/app/preset-resolver.ts'
 
 test('preset YAML parses into plugin references', async () => {
   const definition = parsePreset(`
@@ -30,6 +31,16 @@ test('the standard preset file is valid', async () => {
   assert.equal(definition.id, 'standard')
   assert.ok(definition.plugins.some((plugin) => plugin.name === 'tool-web-search'))
   assert.ok(definition.plugins.some((plugin) => plugin.name === 'web-search-service'))
+  assert.ok(definition.plugins.some((plugin) => plugin.name === 'tool-web-fetch'))
+  assert.ok(definition.plugins.some((plugin) => plugin.name === 'web-fetch-service'))
+})
+
+test('every standard preset entry resolves to a plugin module', async () => {
+  const definition = await loadPresetFile('src/core/preset/standard.yml')
+  for (const ref of definition.plugins) {
+    const plugin = await resolvePresetPlugin(ref.name)
+    assert.ok(plugin !== undefined, `unresolved preset plugin: ${ref.name}`)
+  }
 })
 
 test('disabled preset entries are not resolved or mounted', async () => {

@@ -1,23 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { FetchError } from '../types.ts'
+import type { FetchBackend, FetchRequest, FetchResult } from '../types.ts'
 
-/** Cordis plugin name used by diagnostics. */
-export const name = 'tool-web-fetch'
-
-/** This tool needs the registry service. */
-export const inject = ['tools']
-
-/** Configuration accepted by the web-fetch plugin. */
-export interface Config {
+/** Configuration for the direct HTTP fetch backend. */
+export interface HttpFetchConfig {
   /** Hard cap on downloaded bytes (default 2 MiB). */
   maxBytes?: number
-}
-
-/** Read an object-shaped tool argument payload. */
-function asObject(args: unknown): Record<string, unknown> {
-  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
-    throw new Error('arguments must be an object')
-  }
-  return args as Record<string, unknown>
 }
 
 /** Decode a numeric HTML entity, falling back to the original text. */
@@ -125,90 +113,82 @@ function describeHttpFailure(response: Response, body: string): string {
   return snippet ? `${base}; body: ${snippet}` : base
 }
 
-/**
- * Web fetch tool plugin (`web_fetch`).
- *
- * Downloads one http(s) page, turns HTML into plain text, and returns a
- * bounded excerpt for the model.
- */
-export function apply(ctx: Context, config: Config = {}): void {
-  const maxBytes = Math.min(5 * 1024 * 1024, Math.max(10_000, config.maxBytes ?? 2 * 1024 * 1024))
+/** Whether an HTTP status is worth retrying with another backend. */
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500
+}
 
-  ctx.effect(() => ctx.tools.register({
-    name: 'web_fetch',
-    description: 'Fetch one web page and return its readable text, with the final URL and title. Use on pages found by web_search.',
-    parameters: {
-      type: 'object',
-      properties: {
-        url: {
-          type: 'string',
-          description: 'Absolute http(s) URL to fetch.',
-        },
-        max_chars: {
-          type: 'integer',
-          minimum: 500,
-          maximum: 20000,
-          description: 'Maximum characters of text to return (default 6000).',
-        },
-      },
-      required: ['url'],
-      additionalProperties: false,
-    },
-    async execute(rawArgs, signal) {
-      const args = asObject(rawArgs)
-      const rawUrl = typeof args.url === 'string' ? args.url.trim() : ''
-      if (!rawUrl) throw new Error('url is required')
+/** Direct HTTP backend: fetch one page and turn HTML into plain text. */
+export class HttpFetchBackend implements FetchBackend {
+  readonly name = 'http'
+  private readonly maxBytes: number
 
-      let url: URL
-      try {
-        url = new URL(rawUrl)
-      } catch {
-        throw new Error(`invalid URL: ${rawUrl}`)
-      }
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        throw new Error(`unsupported URL protocol: ${url.protocol}`)
-      }
+  constructor(config: HttpFetchConfig = {}) {
+    this.maxBytes = Math.min(5 * 1024 * 1024, Math.max(10_000, config.maxBytes ?? 2 * 1024 * 1024))
+  }
 
-      const requested = typeof args.max_chars === 'number' ? Math.floor(args.max_chars) : 6000
-      const maxChars = Math.min(20_000, Math.max(500, requested))
-      const timeout = AbortSignal.timeout(20_000)
-      const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+  async fetch(request: FetchRequest): Promise<FetchResult> {
+    let url: URL
+    try {
+      url = new URL(request.url)
+    } catch {
+      throw new FetchError(`invalid URL: ${request.url}`, undefined, false)
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new FetchError(`unsupported URL protocol: ${url.protocol}`, undefined, false)
+    }
 
-      const response = await fetch(url, {
+    const timeout = AbortSignal.timeout(20_000)
+    const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
+
+    let response: Response
+    try {
+      response = await fetch(url, {
         redirect: 'follow',
         headers: {
           'user-agent': 'AgentCrawler/0.1',
           accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5',
         },
-        signal: combined,
+        signal,
       })
-
-      if (!response.ok) {
-        const errorBody = await readLimited(response, 64 * 1024)
-        throw new Error(describeHttpFailure(response, errorBody))
+    } catch (error) {
+      if (signal.aborted) {
+        throw new FetchError(`fetch aborted or timed out: ${url.toString()}`, undefined, true)
       }
+      throw new FetchError(`fetch failed: ${(error as Error).message}`, undefined, true)
+    }
 
-      const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
-      const isHtml = contentType.includes('html')
-      const isText = !contentType || /text\/|json|xml|javascript/.test(contentType)
-      if (!isHtml && !isText) {
-        throw new Error(`unsupported content type: ${contentType || '(unknown)'}`)
-      }
+    if (!response.ok) {
+      const errorBody = await readLimited(response, 64 * 1024)
+      throw new FetchError(describeHttpFailure(response, errorBody), response.status, isRetryableStatus(response.status))
+    }
 
-      const body = await readLimited(response, maxBytes)
-      const finalUrl = response.url || url.toString()
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+    const isHtml = contentType.includes('html')
+    const isText = !contentType || /text\/|json|xml|javascript/.test(contentType)
+    if (!isHtml && !isText) {
+      throw new FetchError(`unsupported content type: ${contentType || '(unknown)'}`, response.status, false)
+    }
 
-      if (!isHtml) {
-        const text = body.slice(0, maxChars)
-        return `URL: ${finalUrl}\nContent-Type: ${contentType || '(unknown)'}\n\n${text}`
-      }
+    const body = await readLimited(response, this.maxBytes)
+    const finalUrl = response.url || url.toString()
+    if (!isHtml) {
+      return { url: finalUrl, title: '', content: body }
+    }
 
-      const { title, text } = htmlToText(body)
-      const excerpt = text.length > maxChars
-        ? `${text.slice(0, maxChars)}\n[text truncated at ${maxChars} chars]`
-        : text
+    const { title, text } = htmlToText(body)
+    return { url: finalUrl, title, content: text }
+  }
+}
 
-      return `URL: ${finalUrl}\nTitle: ${title || '(untitled)'}\n\n${excerpt}`
-    },
-  }), 'tool:web_fetch')
+/** Cordis plugin name used by preset diagnostics. */
+export const name = 'web-fetch-http'
+
+/** This provider registers into the fetch capability seam. */
+export const inject = ['webFetch']
+
+/** Register the direct HTTP fetch provider. */
+export function apply(ctx: Context, config: HttpFetchConfig = {}): void {
+  const backend = new HttpFetchBackend(config)
+  ctx.effect(() => ctx.webFetch.register(backend), 'webfetch:http')
 }

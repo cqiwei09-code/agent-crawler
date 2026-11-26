@@ -1024,8 +1024,9 @@ await ctx.fiber.dispose()
 
 ## 12. 和本仓库的关系
 
-本仓库的 `src/tools/web-fetch.ts` 是一个单页抓取工具：它负责
-HTTP 请求、大小限制、HTML 转文本和错误诊断，但不维护队列，也不调度。
+本仓库的 `src/plugins/web-fetch/` 是一个单页抓取插件：`service.ts` 负责
+provider 选择和 fallback，`backends/` 负责 HTTP 请求、大小限制、HTML 转文本
+和错误诊断，但不维护队列，也不调度。
 
 本教程的 `FetcherService` 对应它的“发起 HTTP 请求”职责；HTML 解析在
 `CrawlerService` 里用正则简化实现，`CrawlerService` 还在此基础上增加队列、
@@ -1043,7 +1044,7 @@ HTTP 请求、大小限制、HTML 转文本和错误诊断，但不维护队列�
 - `src/app/preset-loader.ts`、`src/app/preset-resolver.ts`：YAML 解析和
   插件模块映射；
 - `src/plugins/websearch/service.ts`：`ctx.webSearch` 搜索能力 seam；
-- `src/plugins/websearch/tool.ts`、`src/tools/web-fetch.ts`：模块插件 +
+- `src/plugins/websearch/tool.ts`、`src/plugins/web-fetch/tool.ts`：模块插件 +
   `inject` + `ctx.effect()` 注册工具；
 - `src/core/agent/index.ts`：`AgentService` 用 `static inject = ['agentLoop']`
   依赖 agent loop 服务；
@@ -1060,6 +1061,7 @@ tool/provider/preset/TUI 这一条链路。项目整体依赖和 preset 机制�
 - [模块依赖图](module-dependencies.md)
 - [Preset 与插件管理](preset.md)
 - [Web Search 设计](websearch.md)
+- [Web Fetch 设计](web-fetch.md)
 - [Cordis 源码](https://github.com/deepseek-ai/deepseek-harness/tree/master/vendor/cordis)
 - [Cordis 中文教程](https://github.com/deepseek-ai/deepseek-harness/tree/master/docs/cordis-tutorial)
 - [Cordis 核心 API](https://github.com/deepseek-ai/deepseek-harness/tree/master/docs/cordis-api)
