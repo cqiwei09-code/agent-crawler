@@ -1,26 +1,24 @@
 #!/usr/bin/env node
 /**
- * CLI entry: create the Cordis context and compose the crawler's plugins.
- *
- * Plugins are registered in code for now. A loader/config layer is added only
- * when composition needs to vary by profile.
+ * CLI entry: create the Cordis context, load host services, then mount the
+ * capability plugins declared by the preset YAML.
  */
 
 import { Context } from '@deepseek-ai/cordis'
 import { AgentService } from './core/agent/index.ts'
 import { AgentLoop } from './core/agent-loop/index.ts'
 import { LlmService } from './core/llm/index.ts'
+import { PresetRegistry } from './core/preset/index.ts'
 import * as deepseek from './plugins/providers/deepseek/index.ts'
 import * as seed from './plugins/providers/seed/index.ts'
 import { SessionStore } from './core/session/index.ts'
 import { SystemPrompt } from './core/system-prompt/index.ts'
 import { ToolRegistry } from './core/tools/registry.ts'
 import { parseCli, usage } from './app/cli.ts'
+import { loadPresetFile } from './app/preset-loader.ts'
+import { resolvePresetPlugin } from './app/preset-resolver.ts'
 import { runTopic } from './app/run.ts'
 import { runTui } from './app/tui.ts'
-import * as readFile from './tools/read-file.ts'
-import * as webFetch from './tools/web-fetch.ts'
-import * as webSearch from './tools/web-search.ts'
 
 /** Read a non-empty environment variable. */
 function env(name: string): string | undefined {
@@ -120,12 +118,12 @@ async function main(): Promise<void> {
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(SessionStore)
     await ctx.plugin(ToolRegistry)
-    const tavilyKey = env('TAVILY_API_KEY')
-    await ctx.plugin(webSearch, { ...(tavilyKey ? { apiKey: tavilyKey } : {}) })
-    await ctx.plugin(webFetch)
-    await ctx.plugin(readFile, { root: process.cwd() })
     await ctx.plugin(AgentLoop)
     await ctx.plugin(AgentService, { provider, model })
+
+    await ctx.plugin(PresetRegistry)
+    const preset = await loadPresetFile()
+    await ctx.presets.mount(preset, resolvePresetPlugin)
 
     const agent = ctx.agent
     if (options.topic !== undefined) {

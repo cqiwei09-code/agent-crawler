@@ -22,7 +22,7 @@
 core/agent-loop
 └── ctx.tools.schemas() / execute()
 
-src/tools/*
+src/tools/*、src/plugins/websearch/tool.ts
 └── ctx.tools.register()
 
 core/tools

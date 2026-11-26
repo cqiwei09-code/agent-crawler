@@ -1,0 +1,37 @@
+# Standard Agent Crawler composition.
+#
+# This file declares plugins only. Tool names, schemas, provider selection and
+# fallback live in the plugins themselves. Set `disabled: true` to keep an
+# entry in the file without mounting it.
+
+id: standard
+
+plugins:
+  - id: web-search-service
+    name: web-search-service
+    config:
+      provider: tavily
+      fallback: deepseek
+
+  - id: web-search-tavily
+    name: web-search-tavily
+    config:
+      apiKeyEnv: TAVILY_API_KEY
+      baseURLEnv: TAVILY_BASE_URL
+
+  - id: web-search-deepseek
+    name: web-search-deepseek
+    config:
+      apiKeyEnv: DEEPSEEK_API_KEY
+      baseURLEnv: DEEPSEEK_BASE_URL
+
+  - id: tool-web-search
+    name: tool-web-search
+
+  - id: tool-web-fetch
+    name: tool-web-fetch
+
+  - id: tool-read-file
+    name: tool-read-file
+    config:
+      root: .

@@ -4,12 +4,18 @@
 > **有并发上限、能去重、能定时持续抓取、能优雅停止**的爬虫 Agent。
 >
 > **状态说明：本教程中的 `CrawlerService`、`FetcherService`、scheduler
-> 及相关代码都是教学示例，尚未在本仓库的项目代码中实现。** 仓库当前只有
-> `web_search`、`web_fetch`、`read_file` 三个工具和单次运行的 Agent 循环；
-> 请把教程代码放到独立练习目录中运行，不要把它当作 `src/core/` 里已有的实现。
+> 及相关代码都是教学示例，尚未在本仓库的项目代码中实现。** 仓库当前已包含
+> `web_search`、`web_fetch`、`read_file`、preset 插件管理和 TUI；这些实现
+> 与本教程的并发爬虫示例是两套代码。
 >
 > 示例基于 `@deepseek-ai/cordis` 4.0.5，需要 Node.js 24.9+（与本仓库
 > `engines` 要求一致）。完整示例已在 Node.js 24.9.0 上实际运行通过。
+>
+> **阅读建议：** 本文是 Cordis 教学示例，不是项目 API 文档。第 1–6 节
+> 理解 Context、Service、effect 和并发控制；第 7–10 节看完整爬虫示例；
+> 第 12 节看当前仓库对应关系。项目架构请优先阅读
+> [module-dependencies.md](module-dependencies.md)、
+> [preset.md](preset.md) 和 [websearch.md](websearch.md)。
 
 ## 目录
 
@@ -1032,15 +1038,28 @@ HTTP 请求、大小限制、HTML 转文本和错误诊断，但不维护队列�
 
 - `src/core/tools/registry.ts`：`ToolRegistry extends Service`，注册为
   `ctx.tools`；
-- `src/tools/web-search.ts`、`web-fetch.ts`：模块插件 +
-  `inject: ['tools']` + `ctx.effect()` 注册工具；
+- `src/core/preset/registry.ts`：`PresetRegistry extends Service`，注册为
+  `ctx.presets`，按 YAML 声明 mount/unmount 插件；
+- `src/app/preset-loader.ts`、`src/app/preset-resolver.ts`：YAML 解析和
+  插件模块映射；
+- `src/plugins/websearch/service.ts`：`ctx.webSearch` 搜索能力 seam；
+- `src/plugins/websearch/tool.ts`、`src/tools/web-fetch.ts`：模块插件 +
+  `inject` + `ctx.effect()` 注册工具；
 - `src/core/agent/index.ts`：`AgentService` 用 `static inject = ['agentLoop']`
   依赖 agent loop 服务；
 - `src/core/agent-loop/index.ts`：模型/工具 turn loop；
-- `src/main.ts`：在代码里组合插件，最后 `ctx.fiber.dispose()`。
+- `src/app/tui.ts`：通过 `AgentService` 和工具事件渲染 TUI；
+- `src/main.ts`：加载宿主服务、mount preset，最后 `ctx.fiber.dispose()`。
+
+注意：本教程的 crawler/scheduler 代码仍然不在仓库中；仓库当前实现的是
+tool/provider/preset/TUI 这一条链路。项目整体依赖和 preset 机制分别见
+[module-dependencies.md](module-dependencies.md) 与 [preset.md](preset.md)。
 
 继续阅读：
 
+- [模块依赖图](module-dependencies.md)
+- [Preset 与插件管理](preset.md)
+- [Web Search 设计](websearch.md)
 - [Cordis 源码](https://github.com/deepseek-ai/deepseek-harness/tree/master/vendor/cordis)
 - [Cordis 中文教程](https://github.com/deepseek-ai/deepseek-harness/tree/master/docs/cordis-tutorial)
 - [Cordis 核心 API](https://github.com/deepseek-ai/deepseek-harness/tree/master/docs/cordis-api)

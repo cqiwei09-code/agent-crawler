@@ -52,7 +52,7 @@ core/agent-loop
 ```
 
 `static inject = ['llm', 'tools', 'systemPrompt', 'sessions']`。不 import
-具体工具、DeepSeek 客户端或 `core/agent`。
+具体工具、具体 provider 客户端或 `core/agent`。
 
 ## 上游来源
 

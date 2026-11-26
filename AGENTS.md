@@ -29,8 +29,9 @@
   `ctx.effect()`。
 - **工具自己管理服务商。** Agent 只依赖 `ctx.tools`；Tavily、HTTP 客户端
   等具体实现留在对应工具插件内。
-- **组合先写在代码里。** 由 `src/main.ts` 组合插件；只有当组合需要按配置
-  变化时，才增加 loader/config 层。
+- **组合声明和实现分离。** `main.ts` 加载宿主服务；能力插件由
+  `src/core/preset/standard.yml` 声明，`src/app/preset-resolver.ts` 负责模块映射。
+  新增能力时先加插件，再在 preset 中声明。
 - **避免提前抽象。** 当前已接入的服务边界是 `ctx.llm`、`ctx.sessions`、
   `ctx.systemPrompt`、`ctx.tools`、`ctx.agentLoop` 和 `ctx.agent`；不要在
   没有确认需求时提前加入 storage、多模型路由等层。
@@ -53,9 +54,12 @@ pnpm test
 
 ## 目录
 
-`src/main.ts` 组合插件和模式分发；`src/app` 放 CLI、TUI 和一次性任务输出；
-`src/core` 放 scope、session、support、Agent、turn loop、LLM 协议/客户端、
-system prompt 和工具注册表；`src/plugins/providers` 放具体模型 provider；
-`src/tools` 放具体工具插件（`web-search`、`web-fetch`、`read-file`）；
-`docs/` 放 Cordis 教程、模块依赖图和产品需求。
-根目录 `test/` 放 Agent Loop、provider 和 web_fetch 测试。
+`src/main.ts` 加载宿主服务、挂载 preset 和模式分发；`src/app` 放 CLI、TUI、
+preset loader/resolver 和一次性任务输出；`src/core` 放 scope、session、
+support、Agent、turn loop、LLM 协议/客户端、system prompt、工具注册表和通用
+preset registry；`src/plugins/providers` 放具体模型 provider；
+`src/plugins/websearch` 放搜索 seam、provider 和 `web_search` 工具；
+`src/tools` 放其余具体工具插件（`web-fetch`、`read-file`）；
+`src/core/preset/standard.yml` 放 YAML 插件组合；`docs/` 放 Cordis 教程、
+preset、模块依赖图和产品需求。
+根目录 `test/` 放 Agent Loop、preset、provider、websearch 和 web_fetch 测试。

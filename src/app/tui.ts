@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import {
   Container,
   Editor,
@@ -60,6 +61,35 @@ const markdownTheme: MarkdownTheme = {
 }
 
 const VERSION = '0.1.0'
+const COMMANDS = ['/help', '/status', '/session', '/model', '/copy', '/clear', '/exit']
+
+/** Shorten the working directory under the user's home directory. */
+function displayPath(cwd: string): string {
+  const home = process.env.HOME
+  if (!home) return cwd
+  if (cwd === home) return '~'
+  return cwd.startsWith(`${home}/`) ? `~${cwd.slice(home.length)}` : cwd
+}
+
+/** Best-effort git branch for the status bar. */
+function gitBranch(cwd: string): string {
+  try {
+    const branch = execFileSync('git', ['branch', '--show-current'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return branch || 'detached'
+  } catch {
+    return '—'
+  }
+}
+
+/** Compact duration for completed tool calls. */
+function formatDuration(ms: number): string {
+  if (ms < 1_000) return `${Math.max(1, Math.round(ms))}ms`
+  return `${(ms / 1_000).toFixed(1)}s`
+}
 
 /** Build a padded line no wider than `width`. */
 function fit(text: string, width: number): string {
@@ -86,47 +116,50 @@ class HeaderPanel implements Component {
   render(width: number): string[] {
     const inner = Math.max(0, width - 2)
     const title = `Agent Crawler v${VERSION}`
-    const top = `┌ ${title} ${'─'.repeat(Math.max(0, width - title.length - 4))}┐`
-    const bottom = `└${'─'.repeat(inner)}┘`
+    const top = `┌ ${bold(purple(title))} ${'─'.repeat(Math.max(0, width - visibleWidth(title) - 4))}┐`
+    const bottom = dim(`└${'─'.repeat(inner)}┘`)
 
-    if (inner < 52) {
+    if (inner < 64) {
       return [
         top,
         `│ ${fit(`${this.provider} / ${this.model}`, inner - 2)} │`,
-        `│ ${fit(this.cwd, inner - 2)} │`,
+        `│ ${fit(dim(displayPath(this.cwd)), inner - 2)} │`,
         bottom,
       ]
     }
 
-    const left = [
-      '',
-      '  █████╗      Agent Crawler',
-      ' ██╔══██╗     Research, fetch, trace',
+    const mark = [
+      '  █████╗',
+      ' ██╔══██╗',
       ' ███████║',
       ' ██╔══██║',
       ' ╚═╝  ╚═╝',
+    ].map(purple)
+    const left = [
       '',
-      ` ${this.provider} / ${this.model}`,
-      ` ${this.cwd}`,
+      `${mark[0]}      ${bold('Agent Crawler')}`,
+      `${mark[1]}     ${dim('Research, fetch, trace')}`,
+      mark[2],
+      mark[3],
+      mark[4],
+      '',
+      ` ${dim(`${this.provider} / ${this.model}`)}`,
+      ` ${dim(displayPath(this.cwd))}`,
     ]
     const right = [
       '',
-      'Welcome',
-      'Ask a research topic',
-      '───────────────────',
-      'Commands',
-      '/help',
-      '/status',
-      '/session',
-      '/copy',
-      '/exit',
+      bold('Welcome'),
+      dim('Ask a research topic'),
+      dim('───────────────────'),
+      bold('Commands'),
+      ...COMMANDS.map(dim),
     ]
-    const leftWidth = Math.floor(inner * 0.62)
-    const rightWidth = Math.max(0, inner - leftWidth - 1)
+    const contentWidth = Math.max(0, inner - 1)
     const rows = Math.max(left.length, right.length)
     const body: string[] = []
     for (let index = 0; index < rows; index++) {
-      body.push(`│${fit(columns(left[index] ?? '', right[index] ?? '', leftWidth + 1 + rightWidth), inner)}│`)
+      const row = columns(left[index] ?? '', right[index] ?? '', contentWidth)
+      body.push(`│${fit(row, contentWidth)} │`)
     }
     return [top, ...body, bottom]
   }
@@ -141,12 +174,50 @@ class PromptCard implements Component {
   render(width: number): string[] {
     const inner = Math.max(0, width - 2)
     const contentWidth = Math.max(1, inner - 2)
-    const body = wrapTextWithAnsi(`> ${this.text}`, contentWidth)
+    const wrapped = wrapTextWithAnsi(this.text, Math.max(1, contentWidth - 2))
+    const body = wrapped.map((line, index) => `${index === 0 ? '> ' : '  '}${line}`)
+    const label = ' you '
+    const top = `╭─${dim(label)}${'─'.repeat(Math.max(0, width - 3 - label.length))}╮`
     return [
-      `╭${'─'.repeat(inner)}╮`,
+      top,
       ...body.map((line) => `│ ${fit(line, contentWidth)} │`),
-      `│ ${fit(dim('[Copy]'), contentWidth)} │`,
       `╰${'─'.repeat(inner)}╯`,
+    ]
+  }
+}
+
+/** One tool call, with an in-place running/done state. */
+class ToolCallRow implements Component {
+  private state: 'running' | 'done' | 'failed' = 'running'
+  private detail = 'Running...'
+  private readonly startedAt = performance.now()
+
+  constructor(
+    private readonly name: string,
+    private readonly args: string,
+  ) {}
+
+  invalidate(): void {}
+
+  complete(result: string): void {
+    const elapsed = ` · ${formatDuration(performance.now() - this.startedAt)}`
+    if (result.startsWith('Tool error:')) {
+      this.state = 'failed'
+      this.detail = `Failed · ${result.replace(/^Tool error:\s*/, '').trim()}${elapsed}`
+    } else {
+      this.state = 'done'
+      this.detail = `Done · ${result.length} chars${elapsed}`
+    }
+  }
+
+  render(width: number): string[] {
+    const dot = this.state === 'failed' ? red('●') : this.state === 'done' ? green('●') : purple('●')
+    const args = this.args.replace(/\s+/g, ' ').trim()
+    const first = `${dot} ${bold(this.name)}${args.length === 0 ? '' : ` ${dim(args)}`}`
+    const detail = this.state === 'failed' ? red(this.detail) : dim(this.detail)
+    return [
+      fit(first, width),
+      fit(`  ${dim('⎿')} ${detail}`, width),
     ]
   }
 }
@@ -154,21 +225,29 @@ class PromptCard implements Component {
 /** Bottom status bar. */
 class StatusBar implements Component {
   private tool = 'tools ready'
+  private readonly branch: string
 
   constructor(
     private readonly provider: string,
     private readonly model: string,
-  ) {}
+    private readonly cwd: string,
+  ) {
+    this.branch = gitBranch(cwd)
+  }
 
   setTool(tool: string): void {
     this.tool = tool
   }
 
+  summary(): string {
+    return `${this.provider} / ${this.model}  ·  ${this.branch}  ·  ${this.tool}`
+  }
+
   invalidate(): void {}
 
   render(width: number): string[] {
-    const first = `${process.cwd()}  ·  ${this.tool}`
-    const second = `${this.provider} / ${this.model}  ·  tokens —  ·  cost —  ·  Ctrl+D exit`
+    const first = `${displayPath(this.cwd)}  ·  ${this.branch}  ·  ${this.tool}`
+    const second = `${this.provider} / ${this.model}  ·  ctx —  ·  tokens —  ·  cost —  ·  Ctrl+D exit`
     return [dim(fit(first, width)), dim(fit(second, width))]
   }
 }
@@ -180,16 +259,18 @@ export async function runTui(agent: AgentService): Promise<void> {
   const tui = new TUI(terminal)
   const editor = new Editor(tui, editorTheme)
   const transcript = new Container()
-  const status = new StatusBar(agent.provider, agent.model)
+  const status = new StatusBar(agent.provider, agent.model, process.cwd())
 
   let running = false
   let closed = false
   let controller: AbortController | undefined
   let resolveDone: (() => void) | undefined
+  let lastAnswer = ''
 
   tui.addChild(new HeaderPanel(agent.provider, agent.model, process.cwd()))
-  tui.addChild(new Text(`${green('✓')} New session started`))
+  tui.addChild(new Text(`${green('✓')} ${dim('New session started')}`))
   tui.addChild(transcript)
+  tui.addChild(new Text(dim('  Enter send  ·  Shift+Enter newline  ·  /help commands')))
   tui.addChild(editor)
   tui.addChild(status)
   tui.setFocus(editor)
@@ -208,6 +289,11 @@ export async function runTui(agent: AgentService): Promise<void> {
     tui.requestRender()
   }
 
+  const copyToClipboard = (text: string): void => {
+    const encoded = Buffer.from(text, 'utf8').toString('base64')
+    terminal.write(`\x1b]52;c;${encoded}\x07`)
+  }
+
   const command = (text: string): boolean => {
     if (!text.startsWith('/')) return false
     switch (text) {
@@ -217,19 +303,36 @@ export async function runTui(agent: AgentService): Promise<void> {
           '  /help      show this help',
           '  /status    show provider/model and tool status',
           '  /session   show the current session',
-          '  /copy      copy is not available in this minimal TUI yet',
-          '  /clear     not available yet',
+          '  /model     show the current provider/model',
+          '  /copy      copy the latest assistant answer',
+          '  /clear     clear the transcript',
           '  /exit      exit',
+          '',
+          'Keys: Enter send · Shift+Enter newline · Ctrl+D exit',
         ].join('\n'))
         return true
       case '/status':
-        addText(`${bold('status')}  ${agent.provider} / ${agent.model}  ·  ${status.render(80)[0]}`)
+        addText(`${bold('status')}  ${status.summary()}`)
         return true
       case '/session':
-        addText(`${bold('session')}  current interactive session`)
+        addText(`${bold('session')}  interactive  ·  ${agent.provider} / ${agent.model}  ·  ${displayPath(process.cwd())}`)
+        return true
+      case '/model':
+        addText(`${bold('model')}  ${agent.provider} / ${agent.model}`)
         return true
       case '/copy':
-        addText(dim('copy is not available in this minimal TUI yet'))
+        if (lastAnswer.length === 0) {
+          addText(dim('nothing to copy yet'))
+        } else {
+          copyToClipboard(lastAnswer)
+          addText(dim('copied latest answer to clipboard'))
+        }
+        return true
+      case '/clear':
+        transcript.clear()
+        lastAnswer = ''
+        status.setTool('tools ready')
+        tui.requestRender()
         return true
       case '/exit':
         finish()
@@ -252,27 +355,42 @@ export async function runTui(agent: AgentService): Promise<void> {
     transcript.addChild(loader)
     loader.start()
     controller = new AbortController()
+    let activeTool: ToolCallRow | undefined
+
+    const keepLoaderAtBottom = (): void => {
+      transcript.removeChild(loader)
+      transcript.addChild(loader)
+      tui.requestRender()
+    }
 
     try {
       const answer = await conversation.ask(question, {
         signal: controller.signal,
         onToolCall: (name, args) => {
           status.setTool(name)
-          addText(`${green('●')} ${bold(name)} ${dim(args.slice(0, 180))}`)
+          const row = new ToolCallRow(name, args)
+          activeTool = row
+          transcript.addChild(row)
+          keepLoaderAtBottom()
         },
         onToolResult: (_name, result) => {
           status.setTool('tools ready')
-          addText(`  ${dim('⎿')} ${dim(`Done · ${result.length} chars`)}`)
+          activeTool?.complete(result)
+          activeTool = undefined
+          tui.requestRender()
         },
       })
       loader.stop()
       transcript.removeChild(loader)
+      lastAnswer = answer
       transcript.addChild(new Markdown(answer, 1, 1, markdownTheme))
       status.setTool('tools ready')
     } catch (error) {
       loader.stop()
       transcript.removeChild(loader)
       const message = error instanceof Error ? error.message : String(error)
+      activeTool?.complete(`Tool error: ${message}`)
+      activeTool = undefined
       addText(`${red('error')} ${message}`)
       status.setTool('tools ready')
     } finally {

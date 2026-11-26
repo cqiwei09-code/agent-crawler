@@ -15,11 +15,20 @@ llm-seed            → 向 ctx.llm 注册 Seed (Doubao) 适配器
 SystemPrompt        → ctx.systemPrompt
 SessionStore        → ctx.sessions
 ToolRegistry        → ctx.tools
-web-search / web-fetch / read-file
-                    → 向 ctx.tools 注册具体工具
 AgentLoop           → ctx.agentLoop（注入 llm/tools/systemPrompt/sessions）
 AgentService        → ctx.agent（注入 agentLoop）
+PresetRegistry      → ctx.presets
+src/core/preset/standard.yml → 声明插件组合
+  web-search-service → ctx.webSearch
+  web-search-tavily  → 向 ctx.webSearch 注册 Tavily provider
+  web-search-deepseek→ 向 ctx.webSearch 注册 DeepSeek provider
+  tool-web-search    → 向 ctx.tools 注册 web_search
+  tool-web-fetch     → 向 ctx.tools 注册 web_fetch
+  tool-read-file     → 向 ctx.tools 注册 read_file
 ```
+
+`main.ts` 不再直接 import 具体工具或搜索插件；preset resolver 负责把 YAML
+中的名字映射成插件模块。
 
 `static inject` 让 Cordis 在依赖就绪后再构造服务；`main.ts` 的加载顺序
 同时按依赖从低到高排列，便于阅读。
@@ -36,7 +45,20 @@ src/main.ts
 ├── src/core/tools/registry.ts
 ├── src/core/agent-loop/index.ts
 ├── src/core/agent/index.ts
-└── src/tools/{web-search,web-fetch,read-file}.ts
+├── src/core/preset/index.ts
+├── src/app/preset-loader.ts
+└── src/app/preset-resolver.ts
+
+src/app/preset-loader.ts
+├── yaml
+└── src/core/preset/index.ts             （类型）
+
+src/app/preset-resolver.ts
+├── @deepseek-ai/cordis                  （Plugin 类型）
+├── src/plugins/websearch/service.ts
+├── src/plugins/websearch/tool.ts
+├── src/plugins/websearch/backends/{deepseek,tavily}.ts
+└── src/tools/{web-fetch,read-file}.ts
 
 src/core/agent/index.ts
 ├── @deepseek-ai/cordis
@@ -70,6 +92,35 @@ src/plugins/providers/{deepseek,seed}/index.ts
 ├── @deepseek-ai/cordis                  （Context 类型）
 └── ../openai-compatible.ts              （共享非流式实现）
 
+src/plugins/websearch/service.ts
+├── @deepseek-ai/cordis                  （Service / Context 类型）
+├── ./fallback.ts
+└── ./types.ts                           （SearchBackend / SearchError）
+
+src/plugins/websearch/tool.ts
+├── @deepseek-ai/cordis                  （Context 类型）
+└── ./types.ts                           （SearchResult 类型）
+
+src/plugins/websearch/backends/deepseek.ts
+├── @deepseek-ai/cordis                  （Context 类型）
+├── ./types.ts
+└── fetch                                （/v1/tools/search）
+
+src/plugins/websearch/backends/tavily.ts
+├── @deepseek-ai/cordis                  （Context 类型）
+├── ./types.ts
+└── fetch                                （/search）
+
+src/plugins/websearch/fallback.ts
+└── ./types.ts                           （SearchBackend / SearchError）
+
+src/core/preset/registry.ts
+├── @deepseek-ai/cordis                  （Service / Fiber）
+└── ./types.ts
+
+src/core/preset/types.ts
+└── @deepseek-ai/cordis                  （Fiber / Plugin 类型）
+
 src/core/llm/message.ts
 ├── node:crypto
 ├── src/core/support/brand.ts
@@ -102,8 +153,9 @@ src/core/support/brand.ts    → 无 import
 src/core/support/values.ts   → 无 import
 ```
 
-`src/tools/*` 不 import 任何 `src/core` 文件；它们只 import Cordis 的
-`Context` 和 Node 内置模块，通过 `ctx.tools` 登记工具。
+`src/plugins/websearch` 和 `src/tools/*` 不 import 任何 `src/core` 工具实现；
+它们只 import Cordis 的 `Context` 和自身后端/Node 模块，通过 `ctx.tools`
+登记工具。
 
 ## 运行时调用
 
@@ -129,6 +181,22 @@ src/main.ts
 src/plugins/providers/*/index.ts apply(...)
 └── ctx.llm.registerAdapter(...)
 
+src/main.ts
+├── ctx.plugin(PresetRegistry)
+├── loadPresetFile('src/core/preset/standard.yml')
+└── ctx.presets.mount(definition, resolvePresetPlugin)
+    ├── ctx.root.plugin(WebSearchService)
+    ├── ctx.root.plugin(deepseek/tavily provider)
+    ├── ctx.root.plugin(tool-web-search)
+    ├── ctx.root.plugin(web-fetch)
+    └── ctx.root.plugin(read-file)
+
+src/plugins/websearch/backends/*.apply(...)
+└── ctx.webSearch.register(provider)
+
+src/plugins/websearch/tool.apply(...)
+└── ctx.tools.register(web_search)
+
 src/tools/*.apply(...)
 └── ctx.tools.register(...)
 ```
@@ -143,12 +211,14 @@ src/tools/*.apply(...)
 - `ctx.agent` 只依赖 `ctx.agentLoop`；循环能力通过 Cordis 服务组合，不
   在 agent 或 main 中内联。
 - `ctx.agentLoop` 同时依赖 LLM、工具、提示词和 session 四个服务；它不
-  import 具体工具、DeepSeek 客户端或 agent。
+  import 具体工具、具体 provider 客户端或 agent。
 - `ctx.llm` 只认 provider-neutral 消息和 `LlmAdapter`；DeepSeek/Seed wire
   格式留在 provider 插件内。
 - `ctx.tools` 不 import 具体工具或服务商；工具通过插件注册。
+- `websearch` 通过 `SearchBackend` 组合 DeepSeek、Tavily 和 fallback；
+  `core/preset` 和工具层不感知具体搜索服务商。
 - `ctx.systemPrompt` 是叶子服务，不 import 其他本项目模块。
-- `src/main.ts` 是唯一组合根，也是唯一 import 具体工具和 provider 插件
-  的地方。
+- `src/main.ts` 是宿主组合根；具体能力插件由 `src/core/preset/standard.yml` 和
+  `src/app/preset-resolver.ts` 决定，`main.ts` 不再直接 import 它们。
 - session 已进入最小闭环；独立的 `session-projection` 模块和 message
   projection 能力已删除；持久化尚未实现。

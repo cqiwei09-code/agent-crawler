@@ -40,7 +40,7 @@
 - `types.ts` 已裁掉未使用的 `turn/start`、`turn/end`、`step/start`、
   `step/end` 及取消原因类型；消息事件保留。
 - `src/core/llm` 使用 session 需要的协议子集，并由最小闭环提供非流式
-  DeepSeek 适配器。
+  provider 适配器（DeepSeek / Seed 位于 `src/plugins/providers`）。
 - 当前已在 `src/main.ts` 注册，并由 `core/agent-loop` 创建和释放每次运行
   的 session。
 - 本项目适配：会话生命周期由 loop 的 `prepare + enter + announce` 手动

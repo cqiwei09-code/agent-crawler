@@ -24,7 +24,7 @@ ctx.llm / ctx.sessions / ctx.tools / ctx.systemPrompt
 - 数据库、持久化事件库；
 - 多用户 Web UI；
 - 流式模型输出（当前 LLM 是非流式 `complete()`）；
-- 自动切换搜索后端或多引擎聚合。
+- 多引擎结果聚合；搜索后端 fallback 已在 websearch 插件实现。
 
 ## 2. 启动方式
 
@@ -33,17 +33,26 @@ ctx.llm / ctx.sessions / ctx.tools / ctx.systemPrompt
 ```sh
 pnpm install
 cp .env.example .env
-# 编辑 .env，至少填写 DEEPSEEK_API_KEY；使用 web_search 时填写 TAVILY_API_KEY
+# 编辑 .env，至少填写当前 LLM provider 的密钥；使用 Tavily 搜索时填写 TAVILY_API_KEY
 ```
 
 当前环境变量：
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `DEEPSEEK_API_KEY` | 是 | DeepSeek API 密钥 |
+| `LLM_PROVIDER` | 否 | `deepseek`（默认）或 `seed` |
+| `DEEPSEEK_API_KEY` | 使用 DeepSeek 时是 | DeepSeek API 密钥 |
 | `DEEPSEEK_BASE_URL` | 否 | 默认 `https://api.deepseek.com` |
 | `DEEPSEEK_MODEL` | 否 | 默认 `deepseek-flash` |
-| `TAVILY_API_KEY` | `web_search` 需要 | Tavily 搜索密钥 |
+| `SEED_API_KEY` | 使用 Seed 时是 | 火山方舟 API Key |
+| `SEED_BASE_URL` | 否 | 默认 `https://ark.cn-beijing.volces.com/api/v3` |
+| `SEED_MODEL` | 使用 Seed 时是 | Ark endpoint ID 或模型名 |
+| `PRESET_FILE` | 否 | 默认 `src/core/preset/standard.yml` |
+| `TAVILY_API_KEY` | 使用 Tavily 搜索时是 | Tavily 搜索密钥 |
+| `TAVILY_BASE_URL` | 否 | 默认 `https://api.tavily.com` |
+
+搜索工具是否加载、provider 顺序和 fallback 由 preset YAML 决定；TUI 启动前
+会先完成 preset 挂载。
 
 配置优先级：
 
@@ -157,7 +166,7 @@ echo $!
 | `exit` / `quit` | 退出 |
 | `↑` / `↓` | 浏览历史输入或历史记录 |
 | `Ctrl+End` | 跳到最新消息 |
-| `[Copy]` / `/copy` | 复制当前 prompt 或最近回答 |
+| `/copy` | 复制最近一条 assistant 回答；第一版不支持鼠标点击复制 |
 
 ### 3.3 内置命令
 
@@ -246,18 +255,24 @@ echo $!
 
 ```text
 .env
+  LLM_PROVIDER=deepseek
   DEEPSEEK_API_KEY=
   DEEPSEEK_BASE_URL=https://api.deepseek.com
   DEEPSEEK_MODEL=deepseek-flash
+  PRESET_FILE=src/core/preset/standard.yml
   TAVILY_API_KEY=
+  TAVILY_BASE_URL=https://api.tavily.com
+
+src/core/preset/standard.yml
+  web-search-service / providers / tools
 ```
 
 规则：
 
 - `.env` 不进入 Git；
 - 不在日志或 TUI 中输出密钥；
-- 缺少 `DEEPSEEK_API_KEY` 时启动失败并提示；
-- 缺少 `TAVILY_API_KEY` 时允许启动 TUI，但 `web_search` 调用时报错；
+- 缺少当前 LLM provider 或 provider 插件所需密钥时，启动失败并提示；
+- `.env` 和 preset 都在启动时读取，修改后需要重启 TUI；
 - 第一版不读取 `~/.dsh/config.json` 或 `~/.agent-crawler/config.json`。
 
 ## 6. 数据目录
@@ -330,7 +345,7 @@ src/app/
 
 - TUI 内切换模型/provider；
 - 流式 token 渲染；
-- 多搜索后端自动切换；
+- 多搜索后端结果聚合；
 - 定时抓取、daemon、任务队列；
 - 运行中断点恢复；
 - Web UI；
