@@ -328,7 +328,7 @@ sequenceDiagram
     LLM-->>Loop: assistant tool_call web_search
     Loop->>TUI: onToolCall("web_search", args)
     Loop->>Tools: execute("web_search", args)
-    Tools->>Search: search({ query, count, needContent })
+    Tools->>Search: search({ query, count })
     Search->>Provider: HTTP 请求
     Provider-->>Search: SearchResult[]
     Search-->>Tools: 结果

@@ -252,47 +252,15 @@ test('web_fetch rejects invalid URLs and credentials', async () => {
   }
 })
 
-test('live: web_fetch extracts the Baidu title and body via the HTTP backend', async () => {
-  const url = 'https://www.baidu.com/'
-  const ctx = new Context()
-  try {
-    await ctx.plugin(ToolRegistry)
-    await ctx.plugin(WebFetchService, { provider: 'http' })
-    await ctx.plugin(httpFetch)
-    await ctx.plugin(webFetchTool)
-
-    const output = await ctx.tools.execute(
-      'web_fetch',
-      JSON.stringify({ url, max_chars: 2000 }),
-    )
-    console.log('baidu extraction:\n' + output)
-    assert.match(output, /URL: https:\/\/www\.baidu\.com\//)
-    assert.match(output, /Title: 百度一下/)
-    assert.match(output, /关于百度/)
-  } finally {
-    await ctx.fiber.dispose()
-  }
-})
-
-test('live: web_fetch reports the ncat1 anti-bot challenge via the HTTP backend', async () => {
-  const url = 'https://www.ncat1.app/'
-  const response = await fetch(url, {
-    headers: {
-      'user-agent': 'AgentCrawler/0.1',
-      accept: 'text/html,application/xhtml+xml',
-    },
+test('web_fetch reports an anti-bot challenge page via the HTTP backend', async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(850, { 'content-type': 'text/html; charset=utf-8' })
+    response.end(`<html>
+  <head><title>Just a moment...</title></head>
+  <body>Checking your browser before accessing.</body>
+</html>`)
   })
-  const html = await response.text()
-  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]?.trim() ?? '(none)'
-
-  console.log(`source URL: ${url}`)
-  console.log(`HTTP status: ${response.status}`)
-  console.log(`final URL: ${response.url}`)
-  console.log(`content-type: ${response.headers.get('content-type')}`)
-  console.log(`body bytes: ${Buffer.byteLength(html)}`)
-  console.log(`response title: ${title}`)
-
-  assert.equal(response.status, 850)
+  const baseURL = await listen(server)
 
   const ctx = new Context()
   try {
@@ -302,9 +270,8 @@ test('live: web_fetch reports the ncat1 anti-bot challenge via the HTTP backend'
     await ctx.plugin(webFetchTool)
 
     await assert.rejects(
-      () => ctx.tools.execute('web_fetch', JSON.stringify({ url, max_chars: 6000 })),
+      () => ctx.tools.execute('web_fetch', JSON.stringify({ url: `${baseURL}/`, max_chars: 500 })),
       (error: Error) => {
-        console.log(`web_fetch error: ${error.message}`)
         assert.match(error.message, /HTTP 850/)
         assert.match(error.message, /anti-bot\/JavaScript challenge page/)
         return true
@@ -312,5 +279,6 @@ test('live: web_fetch reports the ncat1 anti-bot challenge via the HTTP backend'
     )
   } finally {
     await ctx.fiber.dispose()
+    await close(server)
   }
 })

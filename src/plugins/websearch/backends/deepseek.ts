@@ -9,14 +9,11 @@ export interface DeepSeekSearchConfig {
 }
 
 interface WireResult {
-  rerank_score?: unknown
   title?: unknown
   url?: unknown
   snippet?: unknown
   summary?: unknown
-  content?: unknown
   site_name?: unknown
-  site_icon?: unknown
   date?: unknown
   authority?: unknown
 }
@@ -45,21 +42,16 @@ function optionalNumber(value: unknown): number | undefined {
 
 function toResult(result: WireResult): SearchResult {
   const siteName = optionalString(result.site_name)
-  const siteIcon = optionalString(result.site_icon)
   const date = optionalString(result.date)
   const authority = optionalNumber(result.authority)
-  const rerankScore = optionalNumber(result.rerank_score)
   return {
     title: stringOf(result.title),
     url: stringOf(result.url),
     snippet: stringOf(result.snippet),
     summary: stringOf(result.summary),
-    content: stringOf(result.content),
     ...(siteName === undefined ? {} : { siteName }),
-    ...(siteIcon === undefined ? {} : { siteIcon }),
     ...(date === undefined ? {} : { date }),
     ...(authority === undefined ? {} : { authority }),
-    ...(rerankScore === undefined ? {} : { rerankScore }),
   }
 }
 
@@ -101,7 +93,6 @@ export class DeepSeekSearchBackend implements SearchBackend {
         body: JSON.stringify({
           query,
           count,
-          need_content: request.needContent === true,
         }),
         signal,
       })

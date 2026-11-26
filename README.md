@@ -223,10 +223,7 @@ pnpm test
 - `test/websearch.test.ts`：通过本地 HTTP 服务验证 DeepSeek/Tavily 请求、
   结果映射，以及可重试错误的 fallback 行为；
 - `test/web-fetch.test.ts`：通过本地 HTTP 服务验证 DeepSeek Fetch 请求/响应、
-  可重试错误的 fallback、HTML 标题与正文提取和 URL 校验；
-- 实时访问 `https://www.baidu.com/`，验证标题和正文能被提取；
-- 实时访问 `https://www.ncat1.app/`，确认该站点的 `850` 反爬挑战页会被
-  `web_fetch` 识别成明确错误，而不是误报为正文。
+  可重试错误的 fallback、HTML 标题与正文提取、反爬挑战页识别和 URL 校验。
 
 ## 工作流程
 

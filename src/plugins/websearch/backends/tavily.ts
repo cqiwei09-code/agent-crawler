@@ -12,10 +12,7 @@ interface WireResult {
   title?: unknown
   url?: unknown
   content?: unknown
-  score?: unknown
-  raw_content?: unknown
   published_date?: unknown
-  favicon?: unknown
 }
 
 interface WireResponse {
@@ -34,10 +31,6 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
-function optionalNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
 function errorMessage(payload: unknown, fallback: string): string {
   if (typeof payload !== 'object' || payload === null) return fallback
   const detail = (payload as WireError).detail
@@ -49,21 +42,15 @@ function errorMessage(payload: unknown, fallback: string): string {
   return fallback
 }
 
-function toResult(result: WireResult, needContent: boolean): SearchResult {
+function toResult(result: WireResult): SearchResult {
   const content = stringOf(result.content)
-  const rawContent = needContent ? stringOf(result.raw_content) : ''
   const date = optionalString(result.published_date)
-  const siteIcon = optionalString(result.favicon)
-  const score = optionalNumber(result.score)
   return {
     title: stringOf(result.title),
     url: stringOf(result.url),
     snippet: content,
     summary: content,
-    content: rawContent,
     ...(date === undefined ? {} : { date }),
-    ...(siteIcon === undefined ? {} : { siteIcon }),
-    ...(score === undefined ? {} : { score }),
   }
 }
 
@@ -90,7 +77,6 @@ export class TavilySearchBackend implements SearchBackend {
       throw new SearchError('count must be an integer between 1 and 50', undefined, false)
     }
     const maxResults = Math.min(20, requested)
-    const needContent = request.needContent === true
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/search`
     const timeout = AbortSignal.timeout(30_000)
@@ -108,9 +94,8 @@ export class TavilySearchBackend implements SearchBackend {
           query,
           max_results: maxResults,
           search_depth: 'basic',
-          include_raw_content: needContent ? 'markdown' : false,
+          include_raw_content: false,
           include_published_date: true,
-          include_favicon: true,
           topic: 'general',
         }),
         signal,
@@ -150,7 +135,7 @@ export class TavilySearchBackend implements SearchBackend {
     }
 
     if (!Array.isArray(payload.results)) return []
-    return payload.results.map((result) => toResult(result, needContent))
+    return payload.results.map(toResult)
   }
 }
 

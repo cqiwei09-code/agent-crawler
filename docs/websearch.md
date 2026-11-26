@@ -185,7 +185,6 @@ classDiagram
     class SearchRequest {
         +string query
         +number count
-        +boolean needContent
         +AbortSignal signal
     }
 
@@ -194,13 +193,9 @@ classDiagram
         +string url
         +string snippet
         +string summary
-        +string content
         +string siteName
-        +string siteIcon
         +string date
         +number authority
-        +number score
-        +number rerankScore
     }
 
     SearchBackend <|.. DeepSeekBackend
@@ -224,7 +219,6 @@ classDiagram
 export interface SearchRequest {
   query: string
   count?: number
-  needContent?: boolean
   signal?: AbortSignal
 }
 
@@ -233,13 +227,9 @@ export interface SearchResult {
   url: string
   snippet: string
   summary: string
-  content: string
   siteName?: string
-  siteIcon?: string
   date?: string
   authority?: number
-  score?: number
-  rerankScore?: number
 }
 
 export interface SearchBackend {
@@ -263,8 +253,7 @@ export class SearchError extends Error {
 ```json
 {
   "query": "DeepSeek V4 模型 发布",
-  "count": 10,
-  "need_content": false
+  "count": 10
 }
 ```
 
@@ -274,7 +263,6 @@ export class SearchError extends Error {
 | --- | --- | --- |
 | `query` | `query` | 1–128 Unicode 字符，不能全为空白 |
 | `count` | `count` | 1–50，默认 10 |
-| `need_content` | `needContent` | 默认 false |
 | `ori_question` | 暂不传 | 工具没有当前用户问题上下文 |
 | `localization` | 暂不传 | 第一版不做 IP 本地化 |
 
@@ -294,14 +282,11 @@ DeepSeek 返回：
 {
   "results": [
     {
-      "rerank_score": 2.4,
       "title": "DeepSeek V4 模型发布",
       "url": "https://example.com/deepseek-v4",
       "snippet": "短摘要",
       "summary": "长摘要",
-      "content": "网页正文",
       "site_name": "Example News",
-      "site_icon": "https://example.com/favicon.ico",
       "date": "2026-06-01T00:00:00+00:00",
       "authority": 3
     }
@@ -311,15 +296,13 @@ DeepSeek 返回：
 
 映射规则：
 
-- `rerank_score` → `rerankScore`
-- `site_name` → `siteName`
-- `site_icon` → `siteIcon`
-- `need_content=false` 时 `content` 为空字符串；
-- `site_name`、`site_icon`、`date` 可能为 `null`；
+- `snippet`、`summary` 原样保留，工具优先使用 `summary`；
+- `site_name` → `siteName`；
+- `site_name`、`date` 可能为 `null`；
 - `authority` 为 `-1` 表示未知；
 - 空结果数组是正常结果，不是错误。
 
-Tavily 的请求、响应映射和 `score` 语义见 [tavily.md](tavily.md)。
+Tavily 的请求和响应映射见 [tavily.md](tavily.md)。
 
 ## 6. 工具定义
 
@@ -334,7 +317,6 @@ Tavily 的请求、响应映射和 `score` 语义见 [tavily.md](tavily.md)。
     properties: {
       query: { type: 'string' },
       count: { type: 'integer', minimum: 1, maximum: 50 },
-      need_content: { type: 'boolean' },
     },
     required: ['query'],
     additionalProperties: false,
@@ -345,10 +327,9 @@ Tavily 的请求、响应映射和 `score` 语义见 [tavily.md](tavily.md)。
 模型侧参数保持简单：
 
 - `query`：搜索词；
-- `count`：返回条数，默认 10；
-- `need_content`：是否返回网页正文，默认 false。
+- `count`：返回条数，默认 10。
 
-不暴露 `site_icon`、`rerank_score`、`score` 等展示字段作为工具参数。
+站点、日期、权威度和摘要由后端归一化后返回，不作为工具参数。
 
 ## 7. 工具返回格式
 
@@ -365,11 +346,8 @@ Tavily 的请求、响应映射和 `score` 语义见 [tavily.md](tavily.md)。
 2. ...
 ```
 
-当 `need_content=true` 时追加：
-
-```text
-   Content: 网页正文……
-```
+每条 `Summary` 最多保留 500 字符，超出时追加 `[summary truncated]`。
+正文证据统一交给 `web_fetch`，搜索工具不再返回页面全文。
 
 注意：
 
@@ -453,7 +431,7 @@ DeepSeek Search 使用 OpenAI-compatible 错误格式：
 
 - DeepSeek 请求 Authorization 和 body 字段正确；
 - DeepSeek `results` 映射为 `SearchResult`；
-- 工具输出包含 title、URL、date、authority 和 content；
+- 工具输出包含 title、URL、date、authority 和截断后的 summary；
 - 空 query、count 越界会被工具层拒绝；
 - Tavily 请求 header、body 和 `max_results` 截断正确；
 - Tavily 结果映射正确；
@@ -490,5 +468,5 @@ DeepSeek Search 使用 OpenAI-compatible 错误格式：
 - 当前标准 preset 使用 DeepSeek 主搜索、Tavily fallback；
 - provider 选择与 fallback 由 `src/core/preset/standard.yml` 控制；
 - `count` 默认 10，范围 1–50；Tavily 单次最多返回 20 条；
-- `need_content` 默认 false，但允许模型主动开启；
+- 搜索只返回摘要，正文由 `web_fetch` 获取；每条摘要最多 500 字符；
 - `query` 原样传给搜索后端，不在工具层解释 `site:`、`after:` 等语法。

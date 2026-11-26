@@ -25,14 +25,11 @@ test('web_search maps DeepSeek Search results and request fields', async () => {
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({
         results: [{
-          rerank_score: 2.4,
           title: 'DeepSeek V4',
           url: 'https://example.com/v4',
           snippet: '短摘要',
-          summary: '长摘要',
-          content: '正文内容',
+          summary: '长摘要'.repeat(200),
           site_name: 'Example News',
-          site_icon: null,
           date: '2026-06-01T00:00:00+00:00',
           authority: 3,
         }],
@@ -56,16 +53,17 @@ test('web_search maps DeepSeek Search results and request fields', async () => {
 
     const output = await ctx.tools.execute(
       'web_search',
-      JSON.stringify({ query: 'AI Agent', count: 2, need_content: true }),
+      JSON.stringify({ query: 'AI Agent', count: 2 }),
     )
 
     assert.equal(authorization, 'Bearer test-key')
-    assert.deepEqual(body, { query: 'AI Agent', count: 2, need_content: true })
+    assert.deepEqual(body, { query: 'AI Agent', count: 2 })
     assert.match(output, /1\. DeepSeek V4/)
     assert.match(output, /URL: https:\/\/example\.com\/v4/)
     assert.match(output, /Date: 2026-06-01T00:00:00\+00:00/)
     assert.match(output, /Authority: 3/)
-    assert.match(output, /Content: 正文内容/)
+    assert.match(output, /Summary: 长摘要/)
+    assert.match(output, /\[summary truncated\]/)
 
     await assert.rejects(
       () => ctx.tools.execute('web_search', JSON.stringify({ query: '' })),
@@ -100,10 +98,7 @@ test('web_search maps Tavily Search results and request fields', async () => {
           title: 'Tavily result',
           url: 'https://example.com/tavily',
           content: 'Tavily snippet',
-          raw_content: 'Tavily raw content',
           published_date: '2026-06-02',
-          favicon: 'https://example.com/favicon.ico',
-          score: 0.91,
         }],
       }))
     })
@@ -125,7 +120,7 @@ test('web_search maps Tavily Search results and request fields', async () => {
 
     const output = await ctx.tools.execute(
       'web_search',
-      JSON.stringify({ query: 'AI Agent', count: 25, need_content: true }),
+      JSON.stringify({ query: 'AI Agent', count: 25 }),
     )
 
     assert.equal(authorization, 'Bearer tavily-key')
@@ -133,16 +128,14 @@ test('web_search maps Tavily Search results and request fields', async () => {
       query: 'AI Agent',
       max_results: 20,
       search_depth: 'basic',
-      include_raw_content: 'markdown',
+      include_raw_content: false,
       include_published_date: true,
-      include_favicon: true,
       topic: 'general',
     })
     assert.match(output, /1\. Tavily result/)
     assert.match(output, /URL: https:\/\/example\.com\/tavily/)
     assert.match(output, /Date: 2026-06-02/)
     assert.match(output, /Summary: Tavily snippet/)
-    assert.match(output, /Content: Tavily raw content/)
   } finally {
     await ctx.fiber.dispose()
     await new Promise<void>((resolve, reject) => {

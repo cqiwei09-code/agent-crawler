@@ -15,8 +15,11 @@ function asObject(args: unknown): Record<string, unknown> {
   return args as Record<string, unknown>
 }
 
+/** Per-result summary cap; full page text comes from web_fetch. */
+const SUMMARY_LIMIT = 500
+
 /** Format normalized results for the model. */
-function formatResults(results: readonly SearchResult[], needContent: boolean): string {
+function formatResults(results: readonly SearchResult[]): string {
   if (results.length === 0) return 'No search results.'
 
   return results.map((result, index) => {
@@ -28,9 +31,11 @@ function formatResults(results: readonly SearchResult[], needContent: boolean): 
     if (result.siteName !== undefined) lines.push(`   Site: ${result.siteName}`)
     if (result.authority !== undefined) lines.push(`   Authority: ${result.authority}`)
     const summary = result.summary || result.snippet
-    if (summary.length > 0) lines.push(`   Summary: ${summary}`)
-    if (needContent && result.content.length > 0) {
-      lines.push(`   Content: ${result.content.slice(0, 4_000)}`)
+    if (summary.length > 0) {
+      const clipped = summary.length > SUMMARY_LIMIT
+        ? `${summary.slice(0, SUMMARY_LIMIT)} [summary truncated]`
+        : summary
+      lines.push(`   Summary: ${clipped}`)
     }
     return lines.join('\n')
   }).join('\n\n')
@@ -55,11 +60,6 @@ export function apply(ctx: Context): void {
           default: 10,
           description: 'Number of results to return (default 10).',
         },
-        need_content: {
-          type: 'boolean',
-          default: false,
-          description: 'Include page content when available. Prefer web_fetch for evidence.',
-        },
       },
       required: ['query'],
       additionalProperties: false,
@@ -74,16 +74,12 @@ export function apply(ctx: Context): void {
       if (typeof requested !== 'number' || !Number.isInteger(requested) || requested < 1 || requested > 50) {
         throw new Error('count must be an integer between 1 and 50')
       }
-      const needContent = args.need_content === undefined ? false : args.need_content
-      if (typeof needContent !== 'boolean') throw new Error('need_content must be a boolean')
-
       const results = await ctx.webSearch.search({
         query,
         count: requested,
-        needContent,
         ...(signal === undefined ? {} : { signal }),
       })
-      return formatResults(results, needContent)
+      return formatResults(results)
     },
   }), 'tool:web_search')
 }

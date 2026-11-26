@@ -43,7 +43,7 @@ flowchart LR
 Tavily 和 DeepSeek Search 使用同一个工具入口：
 
 ```text
-web_search(query, count, need_content)
+web_search(query, count)
 ```
 
 只是后端配置不同。fallback 是调用策略，不改变工具协议。
@@ -52,7 +52,9 @@ web_search(query, count, need_content)
 
 ```text
 src/plugins/websearch/
-├── index.ts                  # 选择/组合后端，注册 web_search
+├── README.md                 # 使用方式和配置
+├── service.ts                # ctx.webSearch：provider 注册、选择和 fallback
+├── tool.ts                   # 注册 web_search
 ├── types.ts                  # SearchBackend / SearchRequest / SearchResult / SearchError
 ├── fallback.ts               # 按可重试错误切换后端
 └── backends/
@@ -119,7 +121,6 @@ flowchart TD
   "search_depth": "basic",
   "include_raw_content": false,
   "include_published_date": true,
-  "include_favicon": true,
   "topic": "general"
 }
 ```
@@ -130,10 +131,9 @@ flowchart TD
 | --- | --- | --- |
 | `query` | `query` | 原样传递 |
 | `count` | `max_results` | 统一上限 50，Tavily 单次最多 20，后端按 `min(20, count)` 截断 |
-| `needContent` | `include_raw_content` | true 时传 `"markdown"` |
 | 固定值 | `search_depth` | 第一版 `basic` |
+| 固定值 | `include_raw_content` | `false`，正文交给 `web_fetch` |
 | 固定值 | `include_published_date` | 为 `date` 映射提供发布时间 |
-| 固定值 | `include_favicon` | 为 `siteIcon` 映射提供图标 |
 | 固定值 | `topic` | `general` |
 | 暂不传 | `include_answer` | 不让 Tavily 生成答案 |
 | 暂不传 | `include_images` | 不处理图片 |
@@ -159,10 +159,7 @@ Tavily 成功响应主要字段：
       "title": "...",
       "url": "https://...",
       "content": "短描述",
-      "score": 0.81,
-      "raw_content": "完整正文",
-      "published_date": "Tue, 11 Mar 2025 17:00:00 GMT",
-      "favicon": "https://.../favicon.png"
+      "published_date": "Tue, 11 Mar 2025 17:00:00 GMT"
     }
   ],
   "response_time": 1.67,
@@ -177,15 +174,9 @@ Tavily 成功响应主要字段：
 | `title` | `title` | 缺失时给空字符串 |
 | `url` | `url` | 缺失时给空字符串 |
 | `content` | `snippet` / `summary` | Tavily 的短描述 |
-| `score` | `score` | 0–1 相关性分数，通用字段 |
-| `raw_content` | `content` | 仅 `needContent=true` 时使用 |
 | `published_date` | `date` | Tavily 原始日期字符串 |
-| `favicon` | `siteIcon` | 站点图标 |
 | 无 | `siteName` | 不伪造 |
 | 无 | `authority` | 不伪造 |
-
-Tavily 的 `score` 不写入 DeepSeek 的 `rerankScore`（0–3），避免不同后端的
-分数字义混淆。
 
 ## 7. Provider 选择与 fallback
 
@@ -273,8 +264,7 @@ try {
 - DeepSeek 请求 Authorization 和 body 字段正确；
 - DeepSeek `results` 映射为 `SearchResult`；
 - Tavily Bearer header、请求字段和 `max_results` 截断正确；
-- Tavily `title`、`url`、`content`、`raw_content`、`published_date`
-  映射正确；
+- Tavily `title`、`url`、`content`、`published_date` 映射正确；
 - 主后端返回可重试 `503` 时调用 fallback，并使用 fallback 结果；
 - 主后端返回不可重试 `401` 时不调用 fallback。
 
@@ -285,7 +275,7 @@ try {
 
 已完成：
 
-1. `SearchResult` 增加通用 `score`。
+1. 统一 `SearchResult` 映射，只保留工具用到的字段。
 2. 新增 `SearchError`、`isRetryableSearchError`。
 3. `backends/tavily.ts` 作为 provider 插件注册到 `ctx.webSearch`。
 4. `fallback.ts` 由 `ctx.webSearch` 使用。

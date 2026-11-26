@@ -2,7 +2,6 @@
 export interface SearchRequest {
   query: string
   count?: number
-  needContent?: boolean
   signal?: AbortSignal
 }
 
@@ -12,13 +11,9 @@ export interface SearchResult {
   url: string
   snippet: string
   summary: string
-  content: string
   siteName?: string
-  siteIcon?: string
   date?: string
   authority?: number
-  score?: number
-  rerankScore?: number
 }
 
 /** One search provider implementation. */

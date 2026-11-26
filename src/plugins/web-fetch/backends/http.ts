@@ -2,11 +2,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { FetchError } from '../types.ts'
 import type { FetchBackend, FetchRequest, FetchResult } from '../types.ts'
 
-/** Configuration for the direct HTTP fetch backend. */
-export interface HttpFetchConfig {
-  /** Hard cap on downloaded bytes (default 2 MiB). */
-  maxBytes?: number
-}
+/** Hard cap on downloaded bytes. */
+const MAX_BYTES = 2 * 1024 * 1024
 
 /** Decode a numeric HTML entity, falling back to the original text. */
 function fromCodePoint(code: number, fallback: string): string {
@@ -121,11 +118,6 @@ function isRetryableStatus(status: number): boolean {
 /** Direct HTTP backend: fetch one page and turn HTML into plain text. */
 export class HttpFetchBackend implements FetchBackend {
   readonly name = 'http'
-  private readonly maxBytes: number
-
-  constructor(config: HttpFetchConfig = {}) {
-    this.maxBytes = Math.min(5 * 1024 * 1024, Math.max(10_000, config.maxBytes ?? 2 * 1024 * 1024))
-  }
 
   async fetch(request: FetchRequest): Promise<FetchResult> {
     let url: URL
@@ -170,7 +162,7 @@ export class HttpFetchBackend implements FetchBackend {
       throw new FetchError(`unsupported content type: ${contentType || '(unknown)'}`, response.status, false)
     }
 
-    const body = await readLimited(response, this.maxBytes)
+    const body = await readLimited(response, MAX_BYTES)
     const finalUrl = response.url || url.toString()
     if (!isHtml) {
       return { url: finalUrl, title: '', content: body }
@@ -188,7 +180,7 @@ export const name = 'web-fetch-http'
 export const inject = ['webFetch']
 
 /** Register the direct HTTP fetch provider. */
-export function apply(ctx: Context, config: HttpFetchConfig = {}): void {
-  const backend = new HttpFetchBackend(config)
+export function apply(ctx: Context): void {
+  const backend = new HttpFetchBackend()
   ctx.effect(() => ctx.webFetch.register(backend), 'webfetch:http')
 }

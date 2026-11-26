@@ -34,8 +34,8 @@ POST {TAVILY_BASE_URL}/search
 - id: web-search-service
   name: web-search-service
   config:
-    provider: tavily
-    fallback: deepseek
+    provider: deepseek
+    fallback: tavily
 
 - id: web-search-tavily
   name: web-search-tavily
@@ -60,5 +60,6 @@ provider 配置优先读取 `apiKey` / `baseURL`；未提供时读取对应的�
 ## 工具参数
 
 - `query`：1–128 字符；
-- `count`：1–50，默认 10；Tavily 单次最多返回 20 条；
-- `need_content`：默认 false；为 true 时附带页面正文。
+- `count`：1–50，默认 10；Tavily 单次最多返回 20 条。
+
+搜索只返回摘要，正文由 `web_fetch` 获取；每条摘要最多 500 字符。

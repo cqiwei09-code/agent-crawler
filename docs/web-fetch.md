@@ -186,7 +186,7 @@ DeepSeek 文档说明抓取结果受目标站点可用性和访问策略影响�
 `backends/http.ts` 是原来的直接抓取逻辑迁移而来，不依赖第三方 API：
 
 - 只接受 http(s) URL；
-- 下载上限默认 2 MiB，可通过 `maxBytes` 配置；
+- 下载上限固定 2 MiB；
 - 超时 20 秒；
 - HTML 去掉 `script/style` 等噪声后转成纯文本，并提取 `<title>`；
 - 非 HTML 的文本/JSON/XML 原样返回；
@@ -312,11 +312,11 @@ DeepSeek Fetch 使用 OpenAI-compatible 错误格式：
 - DeepSeek 不可重试失败（如 404）不触发 fallback；
 - `FallbackFetchBackend` 不处理不可重试错误；
 - HTTP 后端提取 HTML 标题和正文，忽略 script/style；
+- HTTP 后端识别本地 `850` 反爬挑战页；
 - 非 http(s)、非法 URL、带凭据 URL 会被工具层拒绝。
 
-此外保留两个真实站点 smoke test：百度首页的标题/正文提取，以及 ncat1 的
-反爬挑战页识别。真实 DeepSeek Fetch 只做手动 smoke test，避免网络和计费
-影响默认测试。
+真实站点和真实 DeepSeek Fetch 只做手动 smoke test，避免网络和计费影响
+默认测试。
 
 ## 11. 暂不做
 
