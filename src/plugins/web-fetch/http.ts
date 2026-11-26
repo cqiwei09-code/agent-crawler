@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { FetchError } from '../types.ts'
-import type { FetchBackend, FetchRequest, FetchResult } from '../types.ts'
+import { FetchError } from './types.ts'
+import type { FetchBackend, FetchRequest, FetchResult, PaginationLinks } from './types.ts'
 
 /** Hard cap on downloaded bytes. */
 const MAX_BYTES = 2 * 1024 * 1024
@@ -52,6 +52,83 @@ function htmlToText(html: string): { title: string; text: string } {
 /** Collapse whitespace in a string. */
 function compact(value: string): string {
   return value.replace(/\s+/g, ' ').trim()
+}
+
+const HREF_PATTERN = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
+const REL_PATTERN = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
+const CLASS_PATTERN = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
+const NEXT_TEXT_PATTERN = /^(下一页|下页|next( page)?|›|»)$/
+const LAST_TEXT_PATTERN = /^(末页|尾页|last( page)?|»»)$/
+
+/** Read the first quoted or bare attribute value matched by a pattern. */
+function readAttribute(pattern: RegExp, attributes: string): string {
+  const match = pattern.exec(attributes)
+  return match?.[1] ?? match?.[2] ?? match?.[3] ?? ''
+}
+
+/** Resolve a relative pagination link and reject non-http(s) targets. */
+function resolvePaginationLink(href: string, baseURL: string): string | undefined {
+  try {
+    const resolved = new URL(decodeEntities(href), baseURL)
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return undefined
+    return resolved.toString()
+  } catch {
+    return undefined
+  }
+}
+
+/** Classify a pagination link from its rel, class, or visible text. */
+function paginationKind(text: string, rel: string, className: string): 'next' | 'last' | undefined {
+  const relTokens = rel.toLowerCase().split(/\s+/)
+  const classTokens = className.toLowerCase().split(/\s+/)
+  if (relTokens.includes('next') || classTokens.includes('next') || NEXT_TEXT_PATTERN.test(text)) {
+    return 'next'
+  }
+  if (relTokens.includes('last') || classTokens.includes('last') || LAST_TEXT_PATTERN.test(text)) {
+    return 'last'
+  }
+  return undefined
+}
+
+// shortcut: 只识别 rel/class 和常见中英文分页文本，站点自定义分页需要扩展规则。
+/** Extract next/last pagination links from raw HTML. */
+function extractPagination(html: string, baseURL: string): PaginationLinks | undefined {
+  const links: PaginationLinks = {}
+
+  const anchors = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi
+  let anchor: RegExpExecArray | null
+  while ((anchor = anchors.exec(html)) !== null) {
+    const attributes = anchor[1] ?? ''
+    const href = readAttribute(HREF_PATTERN, attributes)
+    if (!href) continue
+
+    const text = compact(decodeEntities((anchor[2] ?? '').replace(/<[^>]*>/g, ' '))).toLowerCase()
+    const kind = paginationKind(
+      text,
+      readAttribute(REL_PATTERN, attributes),
+      readAttribute(CLASS_PATTERN, attributes),
+    )
+    if (kind === undefined) continue
+
+    const resolved = resolvePaginationLink(href, baseURL)
+    if (resolved !== undefined && links[kind] === undefined) links[kind] = resolved
+  }
+
+  const linkTags = /<link\b([^>]*)\/?>/gi
+  let linkTag: RegExpExecArray | null
+  while ((linkTag = linkTags.exec(html)) !== null) {
+    const attributes = linkTag[1] ?? ''
+    const href = readAttribute(HREF_PATTERN, attributes)
+    if (!href) continue
+
+    const kind = paginationKind('', readAttribute(REL_PATTERN, attributes), '')
+    if (kind === undefined) continue
+
+    const resolved = resolvePaginationLink(href, baseURL)
+    if (resolved !== undefined && links[kind] === undefined) links[kind] = resolved
+  }
+
+  return links.next === undefined && links.last === undefined ? undefined : links
 }
 
 /** Read a response body while enforcing a byte cap. */
@@ -169,7 +246,13 @@ export class HttpFetchBackend implements FetchBackend {
     }
 
     const { title, text } = htmlToText(body)
-    return { url: finalUrl, title, content: text }
+    const pagination = extractPagination(body, finalUrl)
+    return {
+      url: finalUrl,
+      title,
+      content: text,
+      ...(pagination === undefined ? {} : { pagination }),
+    }
   }
 }
 

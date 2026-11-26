@@ -2,6 +2,8 @@
 export interface SearchRequest {
   query: string
   count?: number
+  /** Explicit registered provider; `ctx.webSearch` bypasses its fallback pair. */
+  provider?: string
   signal?: AbortSignal
 }
 

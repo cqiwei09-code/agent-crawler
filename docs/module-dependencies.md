@@ -26,7 +26,7 @@ src/core/preset/standard.yml → 声明插件组合
   web-fetch-deepseek → 向 ctx.webFetch 注册 DeepSeek Fetch provider
   web-fetch-http     → 向 ctx.webFetch 注册直接 HTTP provider
   tool-web-search    → 向 ctx.tools 注册 web_search
-  tool-web-fetch     → 向 ctx.tools 注册 web_fetch
+  tool-web-fetch     → 向 ctx.tools 注册 web_fetch / web_fetch_many
   tool-read-file     → 向 ctx.tools 注册 read_file
 ```
 
@@ -63,7 +63,8 @@ src/app/preset-resolver.ts
 ├── src/plugins/websearch/backends/{deepseek,tavily}.ts
 ├── src/plugins/web-fetch/service.ts
 ├── src/plugins/web-fetch/tool.ts
-├── src/plugins/web-fetch/backends/{deepseek,http}.ts
+├── src/plugins/web-fetch/backends/deepseek.ts
+├── src/plugins/web-fetch/http.ts
 └── src/tools/read-file.ts
 
 src/core/agent/index.ts
@@ -133,7 +134,7 @@ src/plugins/web-fetch/backends/deepseek.ts
 ├── ./types.ts
 └── fetch                                （/v1/tools/fetch）
 
-src/plugins/web-fetch/backends/http.ts
+src/plugins/web-fetch/http.ts
 ├── @deepseek-ai/cordis                  （Context 类型）
 ├── ./types.ts
 └── fetch                                （目标页面）
@@ -226,11 +227,14 @@ src/plugins/websearch/backends/*.apply(...)
 src/plugins/websearch/tool.apply(...)
 └── ctx.tools.register(web_search)
 
-src/plugins/web-fetch/backends/*.apply(...)
-└── ctx.webFetch.register(provider)
+src/plugins/web-fetch/backends/deepseek.ts.apply(...)
+└── ctx.webFetch.register(deepseek)
+
+src/plugins/web-fetch/http.ts.apply(...)
+└── ctx.webFetch.register(http)
 
 src/plugins/web-fetch/tool.apply(...)
-└── ctx.tools.register(web_fetch)
+└── ctx.tools.register(web_fetch / web_fetch_many)
 
 src/tools/*.apply(...)
 └── ctx.tools.register(...)
@@ -253,7 +257,8 @@ src/tools/*.apply(...)
 - `websearch` 通过 `SearchBackend` 组合 DeepSeek、Tavily 和 fallback；
   `core/preset` 和工具层不感知具体搜索服务商。
 - `webfetch` 通过 `FetchBackend` 组合 DeepSeek Fetch、直接 HTTP 和 fallback；
-  `core/preset` 和工具层不感知具体抓取服务商。
+  工具层提供单页 `web_fetch` 和批量 `web_fetch_many`，`core/preset` 和工具层
+  不感知具体抓取服务商。
 - `ctx.systemPrompt` 是叶子服务，不 import 其他本项目模块。
 - `src/main.ts` 是宿主组合根；具体能力插件由 `src/core/preset/standard.yml` 和
   `src/app/preset-resolver.ts` 决定，`main.ts` 不再直接 import 它们。

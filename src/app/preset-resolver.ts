@@ -27,7 +27,7 @@ const modules: Record<string, ModuleLoader> = {
     await import('../plugins/web-fetch/backends/deepseek.ts')
   ) as unknown as Plugin,
   'web-fetch-http': async () => (
-    await import('../plugins/web-fetch/backends/http.ts')
+    await import('../plugins/web-fetch/http.ts')
   ) as unknown as Plugin,
   'tool-web-search': async () => (
     await import('../plugins/websearch/tool.ts')

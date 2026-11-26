@@ -18,7 +18,7 @@
 - [Web Search 设计](docs/websearch.md)：DeepSeek/Tavily 后端、插件结构和
   fallback 策略。
 - [Web Fetch 设计](docs/web-fetch.md)：DeepSeek Fetch 与直接 HTTP 后端、
-  抓取 seam 和 fallback。
+  单页/批量抓取、分页提示和 fallback。
 - [Tavily 与 fallback](docs/tavily.md)：Tavily Search 接入、响应映射、错误
   分类和自动切换规则。
 - [Preset 与插件管理](docs/preset.md)：preset 为什么不认识具体工具，以及
@@ -61,11 +61,14 @@ pnpm crawler "主题" --out data/runs/topic/report.md
 `web_search` 是否加载、使用哪个搜索后端以及 fallback 顺序，由
 [src/core/preset/standard.yml](src/core/preset/standard.yml) 声明。当前标准 preset 使用 DeepSeek
 作为主搜索后端、Tavily 作为可重试错误的 fallback，因此两份搜索密钥都需要
-存在。修改 preset 后需要重启 TUI；运行中的会话不会重新读取工具列表。
+存在。模型也可在单次 `web_search` 调用中指定 `provider: tavily` 或
+`provider: deepseek`，显式选择会跳过 fallback。修改 preset 后需要重启 TUI；
+运行中的会话不会重新读取工具列表。
 
 `web_fetch` 同样由 preset 组合：当前使用 DeepSeek Fetch 作为主抓取后端，
 可重试错误时切到直接 HTTP 抓取。DeepSeek Fetch 与 DeepSeek Search 共用
-`DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`。
+`DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`。模型可在单次调用中指定
+`provider: http` 或 `provider: deepseek`；显式选择会跳过 fallback。
 
 CLI 会自动读取工作目录下的 `.env`。
 
@@ -90,7 +93,7 @@ CLI 会自动读取工作目录下的 `.env`。
 | `src/core/preset` | `ctx.presets`：按 YAML 声明挂载/卸载插件，不识别具体工具 | `packages/preset/agent-preset-registry` |
 | `src/plugins/providers` | 具体 LLM provider 插件；DeepSeek、Seed | 自写 OpenAI-compatible 适配器 |
 | `src/plugins/websearch` | 搜索能力 seam、DeepSeek/Tavily provider 和 `web_search` 工具 | 参考 DeepSeek Search 与 Tavily API |
-| `src/plugins/web-fetch` | 抓取能力 seam、DeepSeek Fetch/HTTP provider 和 `web_fetch` 工具 | 参考 DeepSeek Fetch API |
+| `src/plugins/web-fetch` | 抓取能力 seam、DeepSeek Fetch/HTTP provider 和 `web_fetch`/`web_fetch_many` 工具 | 参考 DeepSeek Fetch API |
 | `src/tools` | 其余简单工具插件（`read_file`）；服务商调用留在插件内部 | 上游具体的工具包，不在 core |
 | `src/main.ts` | 宿主组合根：加载 Core 服务、mount preset、分发 CLI/TUI | 上游宿主/入口的组合方式 |
 
@@ -180,12 +183,12 @@ agent-crawler/
 │   │   └── web-fetch/
 │   │       ├── README.md          # web-fetch 插件说明
 │   │       ├── service.ts         # ctx.webFetch：provider 注册与选择
-│   │       ├── tool.ts            # 注册 web_fetch
+│   │       ├── tool.ts            # 注册 web_fetch / web_fetch_many
 │   │       ├── types.ts           # FetchBackend / FetchError 等接口
 │   │       ├── fallback.ts        # 可重试错误时切换后端
+│   │       ├── http.ts            # 通用直连 HTTP 抓取 provider
 │   │       └── backends/
-│   │           ├── deepseek.ts    # DeepSeek Fetch provider
-│   │           └── http.ts        # 直接 HTTP 抓取 provider
+│   │           └── deepseek.ts    # DeepSeek Fetch provider
 │   └── tools/
 │       ├── read-file.ts           # read_file：工作区内的分段读取
 │       └── README.md              # 具体工具插件说明
@@ -194,7 +197,7 @@ agent-crawler/
 │   ├── preset.test.ts             # YAML preset 与 mount/unmount
 │   ├── provider.test.ts           # Seed provider 本地响应测试
 │   ├── websearch.test.ts          # DeepSeek/Tavily 搜索与 fallback 测试
-│   └── web-fetch.test.ts          # web_fetch 的本地与实时测试
+│   └── web-fetch.test.ts          # web_fetch / web_fetch_many 的本地测试
 ├── lib/                           # tsc 生成目录（ignored）
 └── node_modules/                  # pnpm 依赖目录（ignored）
 ```
@@ -223,14 +226,16 @@ pnpm test
 - `test/websearch.test.ts`：通过本地 HTTP 服务验证 DeepSeek/Tavily 请求、
   结果映射，以及可重试错误的 fallback 行为；
 - `test/web-fetch.test.ts`：通过本地 HTTP 服务验证 DeepSeek Fetch 请求/响应、
-  可重试错误的 fallback、HTML 标题与正文提取、反爬挑战页识别和 URL 校验。
+  可重试错误的 fallback、显式 provider 选择、HTML 标题/正文/分页链接提取、
+  `web_fetch_many` 批量过滤与逐 URL 错误、反爬挑战页识别和 URL 校验。
 
 ## 工作流程
 
 1. `src/main.ts` 创建 Cordis `Context`，加载 LLM、DeepSeek/Seed provider、
    system prompt、session、工具注册表、agent-loop 和 agent。
 2. `main.ts` 读取 [src/core/preset/standard.yml](src/core/preset/standard.yml)，通过
-   `ctx.presets` 挂载 `web_search`、`web_fetch`、`read_file` 等插件。
+   `ctx.presets` 挂载 `web_search`、`web_fetch`、`web_fetch_many`、`read_file`
+   等工具插件。
 3. `ctx.agent.run(topic)` 处理单次主题；不带主题启动时，CLI 用
    `ctx.agent.open()` 进入对话。两者都由 `ctx.agentLoop` 打开 session，
    写入 system 消息。
@@ -238,17 +243,21 @@ pnpm test
    `ctx.llm.complete`；模型通过 `ctx.tools` 选择工具，工具结果作为
    `tool/result` 事件写回，后续提问仍能看到这些历史。
 5. 模型调用 `web_search` 找候选来源，再调用 `web_fetch` 读取相关页面；
-   涉及本地资料时调用 `read_file`。单次提问最多 8 轮，之后给出带来源的
+   分页列表用 `web_fetch_many` 一次抓取多页，可用 `filter` 只保留目标行；
+   涉及本地资料时调用 `read_file`。单次提问最多 24 轮，之后给出带来源的
    中文结论。
 6. CLI 把结论写到标准输出，把工具调用进度写到标准错误；单次运行结束
    detach session，对话模式在 `exit` 或 Ctrl+D 时 detach。
 
 ## 当前边界
 
-- 模型请求是非流式的，一次运行最多 8 轮；超时分别为模型 120 秒、
+- 模型请求是非流式的，一次运行最多 24 轮；超时分别为模型 120 秒、
   DeepSeek Fetch 30 秒、直接 HTTP 抓取 20 秒、搜索 30 秒。
-- `web_fetch` 的 DeepSeek 后端返回 Markdown，HTTP 后端返回去掉标签的纯文本；
-  不承诺处理 PDF、图片或需要 JavaScript 渲染的页面。
+- `web_fetch` 的 DeepSeek 后端返回 Markdown，HTTP 后端返回去掉标签的纯文本
+  和分页链接；不承诺处理 PDF、图片或需要 JavaScript 渲染的页面。
+- `web_fetch` 可显式指定 `provider`（`http` 或 `deepseek`）；显式选择不触发
+  fallback。`web_fetch_many` 单次最多 10 个 URL，按顺序抓取，单个 URL 失败
+  不会中断整批。
 - `read_file` 只读 UTF-8 文本，路径限制在启动时的工作目录内。
 - 没有持久化和自动 LLM provider 路由；LLM provider 由 `LLM_PROVIDER`
   固定选择，每次运行创建并释放一个新 session。YAML preset 只支持启动时
@@ -256,7 +265,11 @@ pnpm test
 - 搜索工具和 provider 由 preset YAML 组合；当前标准 preset 使用 DeepSeek
   主搜索、Tavily fallback，fallback 只在可重试错误时切换一次。
 - `web_fetch` 的 provider 同样由 preset 组合；当前使用 DeepSeek Fetch
-  主抓取、直接 HTTP fallback，切换规则与搜索一致。
+  主抓取、直接 HTTP fallback，切换规则与搜索一致。工具调用可用 `provider`
+  覆盖默认选择；需要分页链接或保留年份等 HTML 文本时选 `http`。
+- `web_fetch_many` 复用同一组 provider，只负责批量循环、逐 URL 错误隔离和
+  可选的按行过滤；它不自动跟随分页，也不做队列、去重或调度。分页由模型
+  读取 `Next page` / `Last page` 后自行组织下一批 URL。
 - preset 在启动时挂载；修改 YAML 后需要重启 TUI，运行中的会话不会重新读取
   工具列表。
 - `session` 已接入闭环；独立的 `session-projection` 模块和 message projection

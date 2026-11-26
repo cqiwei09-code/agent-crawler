@@ -14,7 +14,7 @@
 
 - `ctx.agentLoop.run(question, { provider, model, signal?, onToolCall?,
   onToolResult? })`：返回最终 assistant 文本。
-- `MAX_ROUNDS = 8`：未导出的内部上限。
+- `MAX_ROUNDS = 24`：未导出的内部上限。
 
 ## 一次运行的流程
 
@@ -25,7 +25,7 @@ AgentService.run()
     ├── ctx.tools.schemas()
     ├── ctx.sessions.prepare + enter + announce
     ├── append system/message
-    └── 循环最多 8 轮
+    └── 循环最多 24 轮
         ├── ctx.llm.complete({ messages: session.deriveMessages() })
         ├── append assistant/message
         ├── 没有 tool-call → 返回文本
@@ -65,4 +65,5 @@ core/agent-loop
 - session 事件只写 system/user/assistant/tool call/tool result；不写 turn/step
   边界、attempt、request header 或流记录。
 - 不含 inbox、steer/followup、并行工具、重试、压缩、恢复和 scope。
-- `MAX_ROUNDS` 是本项目的简化终止条件。
+- `MAX_ROUNDS` 是本项目的简化终止条件；当前为 24 轮，给站点定位、分页搜索和
+  批量抓取留出余量。

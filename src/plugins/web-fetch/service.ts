@@ -20,8 +20,8 @@ export interface Config {
 /**
  * Fetch capability seam (`ctx.webFetch`).
  *
- * Providers register themselves; tools call `fetch()` without knowing which
- * HTTP API or credentials are used.
+ * Providers register themselves; tools call `fetch()` without knowing HTTP API
+ * details. An optional `request.provider` forces one registered provider.
  */
 export class WebFetchService extends Service {
   private readonly providers = new Map<string, FetchBackend>()
@@ -52,8 +52,21 @@ export class WebFetchService extends Service {
     return [...this.providers.keys()]
   }
 
-  /** Fetch one page through the configured primary/fallback pair. */
+  /**
+   * Fetch one page.
+   *
+   * An explicit `provider` bypasses the configured primary/fallback pair so the
+   * model can choose a text-preserving backend for metadata or pagination.
+   */
   async fetch(request: FetchRequest): Promise<FetchResult> {
+    if (request.provider !== undefined) {
+      const explicit = this.providers.get(request.provider)
+      if (explicit === undefined) {
+        throw new FetchError(`fetch provider not registered: ${request.provider}`, undefined, false)
+      }
+      return explicit.fetch(request)
+    }
+
     const primary = this.providers.get(this.provider)
     if (primary === undefined) {
       throw new FetchError(`fetch provider not registered: ${this.provider}`, undefined, false)

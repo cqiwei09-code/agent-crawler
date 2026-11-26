@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolRegistry } from '../src/core/tools/registry.ts'
 import * as deepseekFetch from '../src/plugins/web-fetch/backends/deepseek.ts'
-import * as httpFetch from '../src/plugins/web-fetch/backends/http.ts'
+import * as httpFetch from '../src/plugins/web-fetch/http.ts'
 import { FallbackFetchBackend } from '../src/plugins/web-fetch/fallback.ts'
 import { WebFetchService } from '../src/plugins/web-fetch/service.ts'
 import * as webFetchTool from '../src/plugins/web-fetch/tool.ts'
@@ -223,6 +223,190 @@ test('web_fetch extracts the title and body from HTML via the HTTP backend', asy
   }
 })
 
+test('web_fetch uses an explicit provider without touching the fallback pair', async () => {
+  let primaryCalls = 0
+  let httpCalls = 0
+
+  const primary = createServer((request, response) => {
+    primaryCalls++
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(503, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: { message: 'unavailable' } }))
+    })
+  })
+  const secondary = createServer((_request, response) => {
+    httpCalls++
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    response.end('<html><head><title>Explicit HTTP</title></head><body><p>Explicit body.</p></body></html>')
+  })
+  const primaryURL = await listen(primary)
+  const secondaryURL = await listen(secondary)
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'deepseek', fallback: 'http' })
+    await ctx.plugin(deepseekFetch, { apiKey: 'test-key', baseURL: primaryURL })
+    await ctx.plugin(httpFetch)
+    await ctx.plugin(webFetchTool)
+
+    const output = await ctx.tools.execute(
+      'web_fetch',
+      JSON.stringify({ url: `${secondaryURL}/page`, provider: 'http', max_chars: 500 }),
+    )
+
+    assert.match(output, /Title: Explicit HTTP/)
+    assert.match(output, /Explicit body\./)
+    assert.equal(primaryCalls, 0)
+    assert.equal(httpCalls, 1)
+  } finally {
+    await ctx.fiber.dispose()
+    await Promise.all([close(primary), close(secondary)])
+  }
+})
+
+test('web_fetch exposes next and last pagination links from the HTTP backend', async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    response.end(`<html>
+  <head><title>Paged list</title></head>
+  <body>
+    <p>Entry</p>
+    <a rel="next" href="/page/2">下一页</a>
+    <a class="last" href="/page/23">末页</a>
+  </body>
+</html>`)
+  })
+  const baseURL = await listen(server)
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'http' })
+    await ctx.plugin(httpFetch)
+    await ctx.plugin(webFetchTool)
+
+    const output = await ctx.tools.execute(
+      'web_fetch',
+      JSON.stringify({ url: `${baseURL}/list`, max_chars: 500 }),
+    )
+    assert.ok(output.includes(`Next page: ${baseURL}/page/2`))
+    assert.ok(output.includes(`Last page: ${baseURL}/page/23`))
+  } finally {
+    await ctx.fiber.dispose()
+    await close(server)
+  }
+})
+
+test('web_fetch_many filters repeated lines and keeps per-URL errors', async () => {
+  const server = createServer((request, response) => {
+    if (request.url === '/page/1') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      response.end('<html><head><title>Page 1</title></head><body><p>Alpha</p><p>上映年份：2026</p><p>Beta</p><p>上映年份：2023</p></body></html>')
+      return
+    }
+    if (request.url === '/page/2') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      response.end('<html><head><title>Page 2</title></head><body><p>Gamma</p><p>上映年份：2026</p></body></html>')
+      return
+    }
+    response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+    response.end('missing')
+  })
+  const baseURL = await listen(server)
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'http' })
+    await ctx.plugin(httpFetch)
+    await ctx.plugin(webFetchTool)
+
+    const names = ctx.tools.schemas().map((tool) => tool.name)
+    assert.ok(names.includes('web_fetch'))
+    assert.ok(names.includes('web_fetch_many'))
+
+    const output = await ctx.tools.execute(
+      'web_fetch_many',
+      JSON.stringify({
+        urls: [`${baseURL}/page/1`, `${baseURL}/page/2`, `${baseURL}/missing`, 'not a url'],
+        filter: '上映年份：2026',
+        max_chars: 500,
+      }),
+    )
+
+    assert.match(output, /Title: Page 1/)
+    assert.match(output, /Matches: 1/)
+    assert.match(output, /Alpha/)
+    assert.match(output, /Gamma/)
+    assert.doesNotMatch(output, /Beta/)
+    assert.match(output, /Total matches: 2/)
+    assert.match(output, /ERROR: HTTP 404/)
+    assert.match(output, /ERROR: invalid URL/)
+  } finally {
+    await ctx.fiber.dispose()
+    await close(server)
+  }
+})
+
+test('web_fetch_many validates the URL list and filter', async () => {
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'http' })
+    await ctx.plugin(httpFetch)
+    await ctx.plugin(webFetchTool)
+
+    await assert.rejects(
+      () => ctx.tools.execute('web_fetch_many', JSON.stringify({ urls: [] })),
+      /non-empty array/,
+    )
+    await assert.rejects(
+      () => ctx.tools.execute('web_fetch_many', JSON.stringify({
+        urls: Array.from({ length: 11 }, (_, index) => `https://example.com/${index}`),
+      })),
+      /at most 10/,
+    )
+    await assert.rejects(
+      () => ctx.tools.execute('web_fetch_many', JSON.stringify({
+        urls: ['https://example.com/'],
+        filter: 1,
+      })),
+      /filter must be a string/,
+    )
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('web_fetch truncates without splitting surrogate pairs', async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })
+    response.end(`${'a'.repeat(499)}${String.fromCodePoint(0x1f600)}${'b'.repeat(100)}`)
+  })
+  const baseURL = await listen(server)
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'http' })
+    await ctx.plugin(httpFetch)
+    await ctx.plugin(webFetchTool)
+
+    const output = await ctx.tools.execute(
+      'web_fetch',
+      JSON.stringify({ url: `${baseURL}/text`, max_chars: 500 }),
+    )
+    assert.match(output, /\[text truncated at 500 chars\]/)
+    assert.ok(!output.includes(String.fromCharCode(0xd83d)))
+    assert.ok(!output.includes(String.fromCharCode(0xde00)))
+  } finally {
+    await ctx.fiber.dispose()
+    await close(server)
+  }
+})
+
 test('web_fetch rejects invalid URLs and credentials', async () => {
   const ctx = new Context()
   try {
@@ -246,6 +430,13 @@ test('web_fetch rejects invalid URLs and credentials', async () => {
     await assert.rejects(
       () => ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://user:pass@example.com/' })),
       /url must not contain credentials/,
+    )
+    await assert.rejects(
+      () => ctx.tools.execute('web_fetch', JSON.stringify({
+        url: 'https://example.com/',
+        provider: 'missing',
+      })),
+      /unknown fetch provider/,
     )
   } finally {
     await ctx.fiber.dispose()

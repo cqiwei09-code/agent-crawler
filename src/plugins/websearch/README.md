@@ -60,6 +60,8 @@ provider 配置优先读取 `apiKey` / `baseURL`；未提供时读取对应的�
 ## 工具参数
 
 - `query`：1–128 字符；
-- `count`：1–50，默认 10；Tavily 单次最多返回 20 条。
+- `count`：1–50，默认 10；Tavily 单次最多返回 20 条；
+- `provider`：可选，`auto`（默认）或已注册的 provider id；显式选择会跳过
+  primary/fallback，结果不足或无关时可切换引擎重试。
 
 搜索只返回摘要，正文由 `web_fetch` 获取；每条摘要最多 500 字符。

@@ -1,15 +1,25 @@
 /** Normalized fetch request accepted by a web fetch backend. */
 export interface FetchRequest {
   url: string
+  /** Explicit registered provider; `ctx.webFetch` bypasses its fallback pair. */
+  provider?: string
   signal?: AbortSignal
 }
 
-/** Provider-neutral page content returned to the web_fetch tool. */
+/** Pagination links discovered by a backend that can read raw HTML. */
+export interface PaginationLinks {
+  next?: string
+  last?: string
+}
+
+/** Provider-neutral page content returned to the fetch tools. */
 export interface FetchResult {
   /** Final URL after redirects when the backend knows it. */
   url: string
   title: string
   content: string
+  /** Optional pagination hints; text-only providers usually omit them. */
+  pagination?: PaginationLinks
 }
 
 /** One fetch provider implementation. */

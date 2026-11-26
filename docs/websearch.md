@@ -2,7 +2,8 @@
 
 > 当前实现：搜索能力拆成 `ctx.webSearch`、DeepSeek/Tavily provider 和
 > `web_search` 工具；provider 选择与 fallback 由
-> [src/core/preset/standard.yml](../src/core/preset/standard.yml) 声明。
+> [src/core/preset/standard.yml](../src/core/preset/standard.yml) 声明，
+> 单次调用也可显式指定 provider。
 
 ## 1. 目标
 
@@ -23,6 +24,7 @@ web_search     → 参数校验、调用 ctx.webSearch、格式化结果
 - 工具名和参数不随后端变化；
 - 保留继续增加搜索后端的能力；
 - 主后端遇到可重试错误时，可自动切到另一个后端；
+- 单次调用可显式指定 provider，用于某个引擎结果缺失或无关时换引擎重试；
 - 不聚合多个后端的结果；
 - 工具结果只作为候选来源，正文证据继续由 `web_fetch` 获取；
 - Core 的 `ctx.tools` 注册表和 Agent Loop 不需要修改。
@@ -97,7 +99,8 @@ flowchart LR
 - 实线箭头表示调用方向。
 - `ToolRegistry` 只负责注册和转发，不认识具体搜索服务商。
 - `websearch/tool.ts` 负责参数校验和结果格式化。
-- `ctx.webSearch` 负责 provider 选择和 fallback。
+- `ctx.webSearch` 负责 provider 选择和 fallback；工具传入的 `provider` 会
+  跳过 fallback 直接调用该 provider。
 - fallback 只在主 provider 失败且错误可重试时发生；不会同时请求两个 provider。
 - `web_fetch` 是独立工具，用来把候选来源变成正文证据。
 
@@ -185,6 +188,7 @@ classDiagram
     class SearchRequest {
         +string query
         +number count
+        +string provider
         +AbortSignal signal
     }
 
@@ -219,6 +223,8 @@ classDiagram
 export interface SearchRequest {
   query: string
   count?: number
+  /** Explicit registered provider; bypasses the primary/fallback pair. */
+  provider?: string
   signal?: AbortSignal
 }
 
@@ -311,12 +317,13 @@ Tavily 的请求和响应映射见 [tavily.md](tavily.md)。
 ```ts
 {
   name: 'web_search',
-  description: 'Search the web for candidate sources. Results are leads; use web_fetch to read and verify pages.',
+  description: 'Search the web for candidate sources. Results are leads; use web_fetch to read and verify pages. Switch provider when results are missing or irrelevant.',
   parameters: {
     type: 'object',
     properties: {
       query: { type: 'string' },
       count: { type: 'integer', minimum: 1, maximum: 50 },
+      provider: { type: 'string', enum: ['auto', 'deepseek', 'tavily'] },
     },
     required: ['query'],
     additionalProperties: false,
@@ -327,7 +334,9 @@ Tavily 的请求和响应映射见 [tavily.md](tavily.md)。
 模型侧参数保持简单：
 
 - `query`：搜索词；
-- `count`：返回条数，默认 10。
+- `count`：返回条数，默认 10；
+- `provider`：可选，`auto` 使用主/备配置，其他值强制使用该已注册 provider；
+  provider 列表在工具注册时从 `ctx.webSearch.list()` 生成。
 
 站点、日期、权威度和摘要由后端归一化后返回，不作为工具参数。
 
@@ -423,6 +432,10 @@ DeepSeek Search 使用 OpenAI-compatible 错误格式：
 
 当前不实现自动重试、退避、熔断或多级 fallback 链。
 
+显式 `provider` 的处理顺序更简单：校验该 provider 已注册后直接调用，
+不经过主/备配置，也不触发 fallback。没有指定或值为 `auto` 时才使用上面的
+primary/fallback 规则。
+
 ## 10. 测试
 
 ### `test/websearch.test.ts`
@@ -436,7 +449,9 @@ DeepSeek Search 使用 OpenAI-compatible 错误格式：
 - Tavily 请求 header、body 和 `max_results` 截断正确；
 - Tavily 结果映射正确；
 - 主后端可重试失败时切换到备用后端；
-- 不可重试错误不会触发 fallback。
+- 不可重试错误不会触发 fallback；
+- 显式 provider 跳过 primary/fallback，未知 provider 被拒绝；
+- schema 的 provider enum 只包含 `auto` 和已注册 provider。
 
 真实搜索只做手动 smoke test，不放进默认测试，避免网络和计费。
 
@@ -467,6 +482,7 @@ DeepSeek Search 使用 OpenAI-compatible 错误格式：
 
 - 当前标准 preset 使用 DeepSeek 主搜索、Tavily fallback；
 - provider 选择与 fallback 由 `src/core/preset/standard.yml` 控制；
+- 单次调用可用 `provider` 跳过 fallback 换引擎，provider 列表在工具注册时快照；
 - `count` 默认 10，范围 1–50；Tavily 单次最多返回 20 条；
 - 搜索只返回摘要，正文由 `web_fetch` 获取；每条摘要最多 500 字符；
 - `query` 原样传给搜索后端，不在工具层解释 `site:`、`after:` 等语法。

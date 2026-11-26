@@ -17,7 +17,7 @@ Content-Type: application/json
 同时满足以下约束：
 
 - 使用现有 `SearchBackend` 接口，便于继续增加后端；
-- `web_search` 工具名和参数不变；
+- `web_search` 工具名不变；新增可选 `provider` 参数，默认 `auto` 保持原行为；
 - 一次搜索只使用一个后端，不做多引擎结果聚合；
 - fallback 只处理临时故障，不掩盖鉴权、参数或配置错误；
 - Core、AgentLoop、TUI 不感知具体搜索服务商。
@@ -43,10 +43,11 @@ flowchart LR
 Tavily 和 DeepSeek Search 使用同一个工具入口：
 
 ```text
-web_search(query, count)
+web_search(query, count, provider?)
 ```
 
-只是后端配置不同。fallback 是调用策略，不改变工具协议。
+只是后端配置不同。fallback 是调用策略，不改变工具协议；省略 `provider`
+或传 `auto` 时使用 preset 的主/备配置。
 
 ## 3. 文件结构
 
@@ -209,6 +210,7 @@ Provider 选择和 fallback 由 [src/core/preset/standard.yml](../src/core/prese
 - fallback 与主 provider 相同时不重复包装；
 - provider 插件从 `apiKeyEnv` / `baseURLEnv` 读取凭据和端点；
 - 主 provider 成功时不会调用 fallback；
+- 单次调用显式指定 `provider` 时直接使用该 provider，不触发 fallback；
 - 不做并发请求、结果合并或多次重试。
 
 `ctx.webSearch` 在每次搜索时解析主 provider 和 fallback：
@@ -266,7 +268,9 @@ try {
 - Tavily Bearer header、请求字段和 `max_results` 截断正确；
 - Tavily `title`、`url`、`content`、`published_date` 映射正确；
 - 主后端返回可重试 `503` 时调用 fallback，并使用 fallback 结果；
-- 主后端返回不可重试 `401` 时不调用 fallback。
+- 主后端返回不可重试 `401` 时不调用 fallback；
+- 显式 `provider: tavily` 时跳过主后端和 fallback；
+- 未注册的 provider 会被工具层拒绝。
 
 真实 Tavily/DeepSeek 搜索只做手动 smoke test，不放进默认测试，避免网络和
 计费。

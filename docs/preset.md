@@ -20,7 +20,7 @@ Preset 只管理“插件”：
 
 ```text
 tool-web-search 插件 → 注册 web_search
-tool-web-fetch 插件  → 注册 web_fetch
+tool-web-fetch 插件  → 注册 web_fetch / web_fetch_many
 web-search-tavily   → 向 ctx.webSearch 注册 Tavily provider
 web-fetch-deepseek  → 向 ctx.webFetch 注册 DeepSeek Fetch provider
 ```
@@ -53,12 +53,12 @@ src/plugins/websearch/
 
 src/plugins/web-fetch/
 ├── service.ts        # ctx.webFetch：provider 注册与选择
-├── tool.ts           # 注册 web_fetch
+├── tool.ts           # 注册 web_fetch / web_fetch_many
 ├── types.ts          # FetchBackend / FetchResult / FetchError
 ├── fallback.ts       # 可重试错误的 fallback
+├── http.ts           # 通用直连 HTTP provider 插件
 └── backends/
-    ├── deepseek.ts   # DeepSeek Fetch provider 插件
-    └── http.ts       # 直接 HTTP provider 插件
+    └── deepseek.ts   # DeepSeek Fetch provider 插件
 ```
 
 `src/core/tools`、`src/core/agent-loop`、`src/core/llm` 等现有 Core 文件没有修改。
@@ -358,7 +358,7 @@ TUI 只负责显示工具调用行，不需要知道搜索后端。
 启动时验证通过后，`ctx.tools.schemas()` 包含：
 
 ```text
-web_search, web_fetch, read_file
+web_search, web_fetch, web_fetch_many, read_file
 ```
 
 `ctx.webSearch.list()` 包含：
@@ -423,7 +423,8 @@ fallback: http
 后续可以增加 group 或 bundle，把这一组作为一个整体启停。
 
 `web_fetch` 同理：`web-fetch-service`、`web-fetch-deepseek`、`web-fetch-http`
-和 `tool-web-fetch` 是一组；只禁用 `tool-web-fetch` 只会移除工具本身。
+和 `tool-web-fetch` 是一组；只禁用 `tool-web-fetch` 会同时移除 `web_fetch`
+和 `web_fetch_many`。
 
 ## 13. 当前限制
 
@@ -467,14 +468,17 @@ fallback: http
 
 - DeepSeek / Tavily provider 请求和结果映射；
 - fallback；
-- 不可重试错误不触发 fallback。
+- 不可重试错误不触发 fallback；
+- 显式 provider 跳过 fallback，未知 provider 被拒绝。
 
 `test/web-fetch.test.ts` 覆盖：
 
 - DeepSeek Fetch provider 请求和结果映射；
 - DeepSeek 可重试错误切到 HTTP provider；
 - 不可重试错误不触发 fallback；
-- HTTP provider 的 HTML 提取和 URL 校验。
+- 显式 provider 跳过 fallback；
+- HTTP provider 的 HTML 提取、分页链接和 URL 校验；
+- `web_fetch_many` 的批量过滤、逐 URL 错误和参数校验。
 
 ## 15. 与官方 DSH 的对应关系
 

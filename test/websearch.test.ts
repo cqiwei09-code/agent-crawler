@@ -212,6 +212,96 @@ test('web_search falls back to Tavily after a retryable DeepSeek failure', async
   }
 })
 
+test('web_search uses an explicit provider without touching the fallback pair', async () => {
+  let primaryCalls = 0
+  let secondaryCalls = 0
+
+  const primary = createServer((request, response) => {
+    primaryCalls++
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(503, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: { message: 'unavailable' } }))
+    })
+  })
+  const secondary = createServer((request, response) => {
+    secondaryCalls++
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({
+        results: [{ title: 'Explicit result', url: 'https://example.com/explicit' }],
+      }))
+    })
+  })
+
+  await Promise.all([
+    new Promise<void>((resolve) => primary.listen(0, '127.0.0.1', resolve)),
+    new Promise<void>((resolve) => secondary.listen(0, '127.0.0.1', resolve)),
+  ])
+  const primaryAddress = primary.address()
+  const secondaryAddress = secondary.address()
+  if (!primaryAddress || typeof primaryAddress === 'string') throw new Error('primary server has no port')
+  if (!secondaryAddress || typeof secondaryAddress === 'string') throw new Error('secondary server has no port')
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebSearchService, { provider: 'deepseek', fallback: 'tavily' })
+    await ctx.plugin(deepseekSearch, {
+      apiKey: 'deepseek-key',
+      baseURL: `http://127.0.0.1:${primaryAddress.port}`,
+    })
+    await ctx.plugin(tavilySearch, {
+      apiKey: 'tavily-key',
+      baseURL: `http://127.0.0.1:${secondaryAddress.port}`,
+    })
+    await ctx.plugin(webSearchTool)
+
+    const output = await ctx.tools.execute(
+      'web_search',
+      JSON.stringify({ query: 'AI Agent', provider: 'tavily' }),
+    )
+
+    assert.match(output, /1\. Explicit result/)
+    assert.match(output, /URL: https:\/\/example\.com\/explicit/)
+    assert.equal(primaryCalls, 0)
+    assert.equal(secondaryCalls, 1)
+  } finally {
+    await ctx.fiber.dispose()
+    await Promise.all([
+      new Promise<void>((resolve, reject) => {
+        primary.close((error) => (error ? reject(error) : resolve()))
+      }),
+      new Promise<void>((resolve, reject) => {
+        secondary.close((error) => (error ? reject(error) : resolve()))
+      }),
+    ])
+  }
+})
+
+test('web_search rejects an unknown provider and exposes providers in the schema', async () => {
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebSearchService, { provider: 'deepseek' })
+    await ctx.plugin(tavilySearch, { apiKey: 'tavily-key' })
+    await ctx.plugin(webSearchTool)
+
+    const schema = ctx.tools.schemas().find((tool) => tool.name === 'web_search')
+    assert.ok(schema !== undefined)
+    const provider = schema.parameters.properties?.provider as Record<string, unknown> | undefined
+    assert.deepEqual(provider?.enum, ['auto', 'tavily'])
+
+    await assert.rejects(
+      () => ctx.tools.execute('web_search', JSON.stringify({ query: 'AI Agent', provider: 'missing' })),
+      /unknown search provider: missing/,
+    )
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
 test('FallbackSearchBackend does not fall back on non-retryable errors', async () => {
   let secondaryCalls = 0
   const secondary: SearchBackend = {

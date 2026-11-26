@@ -49,7 +49,7 @@ export interface AgentConversation {
 }
 
 /** Maximum assistant turns before the loop gives up. */
-const MAX_ROUNDS = 8
+const MAX_ROUNDS = 24
 
 /** Visible text of one assistant message. */
 function textOf(content: readonly ContentBlock[]): string {

@@ -1,10 +1,17 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { FetchResult } from './types.ts'
 
 /** Cordis plugin name used by diagnostics. */
 export const name = 'tool-web-fetch'
 
 /** The tool needs the registry and the fetch capability seam. */
 export const inject = ['tools', 'webFetch']
+
+const MIN_MAX_CHARS = 500
+const MAX_MAX_CHARS = 20_000
+const SINGLE_DEFAULT_MAX_CHARS = 6000
+const BATCH_DEFAULT_MAX_CHARS = 4000
+const MAX_BATCH_URLS = 10
 
 /** Read an object-shaped tool argument payload. */
 function asObject(args: unknown): Record<string, unknown> {
@@ -14,11 +21,116 @@ function asObject(args: unknown): Record<string, unknown> {
   return args as Record<string, unknown>
 }
 
-/** Register the model-facing `web_fetch` tool. */
+/** Validate and normalize one absolute http(s) URL. */
+function normalizeUrl(value: unknown): URL {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error('url is required')
+  }
+
+  const raw = value.trim()
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new Error(`invalid URL: ${raw}`)
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`unsupported URL protocol: ${url.protocol}`)
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new Error('url must not contain credentials')
+  }
+  return url
+}
+
+/** Clamp the model-provided output limit to the supported range. */
+function readMaxChars(value: unknown, fallback: number): number {
+  const requested = typeof value === 'number' ? Math.floor(value) : fallback
+  return Math.min(MAX_MAX_CHARS, Math.max(MIN_MAX_CHARS, requested))
+}
+
+/** Resolve an explicit provider, or `undefined` for the configured fallback pair. */
+function readProvider(ctx: Context, value: unknown): string | undefined {
+  if (value === undefined || value === 'auto') return undefined
+  if (typeof value !== 'string') throw new Error('provider must be a string')
+  if (!ctx.webFetch.list().includes(value)) throw new Error(`unknown fetch provider: ${value}`)
+  return value
+}
+
+/** Build the provider parameter from the currently registered providers. */
+function providerParameter(ctx: Context): Record<string, unknown> {
+  // shortcut: provider 列表在工具注册时快照；运行中新增 provider 需要重新挂载工具。
+  const providers = ctx.webFetch.list()
+  const httpHint = providers.includes('http')
+    ? ' Use http when you need raw text or pagination links that Markdown may drop.'
+    : ''
+  return {
+    type: 'string',
+    enum: ['auto', ...providers],
+    description: providers.length === 0
+      ? `Fetch provider. auto uses the configured primary/fallback.${httpHint}`
+      : `Fetch provider. auto uses the configured primary/fallback; ${providers.join(', ')} forces one provider.${httpHint}`,
+  }
+}
+
+/** Slice text without leaving half of a UTF-16 surrogate pair. */
+function safeSlice(text: string, end: number): string {
+  if (end <= 0) return ''
+  if (end >= text.length) return text
+  const last = text.charCodeAt(end - 1)
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end)
+}
+
+/** Truncate page text and make the cut visible to the model. */
+function clip(content: string, maxChars: number): string {
+  return content.length > maxChars
+    ? `${safeSlice(content, maxChars)}\n[text truncated at ${maxChars} chars]`
+    : content
+}
+
+/** Format one fetch result for the model. */
+function formatFetchResult(result: FetchResult, requestedUrl: string, maxChars: number): string {
+  const header = [
+    `URL: ${result.url || requestedUrl}`,
+    `Title: ${result.title || '(untitled)'}`,
+  ]
+  if (result.pagination?.next !== undefined) header.push(`Next page: ${result.pagination.next}`)
+  if (result.pagination?.last !== undefined) header.push(`Last page: ${result.pagination.last}`)
+  return `${header.join('\n')}\n\n${clip(result.content, maxChars)}`
+}
+
+/**
+ * Keep lines containing a plain-text phrase plus the preceding line.
+ *
+ * The preceding line is usually the title or label attached to a repeated
+ * field, so a single filter can count matches without returning whole pages.
+ */
+function filterLines(content: string, needle: string): { text: string; matches: number } {
+  const target = needle.toLowerCase()
+  const lines = content.split('\n')
+  const selected: string[] = []
+  let matches = 0
+
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]?.trim() ?? ''
+    if (!line.toLowerCase().includes(target)) continue
+
+    matches++
+    const previous = index > 0 ? lines[index - 1]?.trim() ?? '' : ''
+    if (previous !== '' && selected[selected.length - 1] !== previous) selected.push(previous)
+    if (selected[selected.length - 1] !== line) selected.push(line)
+  }
+
+  return { text: selected.join('\n'), matches }
+}
+
+/** Register the model-facing fetch tools. */
 export function apply(ctx: Context): void {
+  const provider = providerParameter(ctx)
+
   ctx.effect(() => ctx.tools.register({
     name: 'web_fetch',
-    description: 'Fetch one web page and return its readable text, with the final URL and title. Use on pages found by web_search.',
+    description: 'Fetch one web page and return its readable text, with the final URL, title, and any next/last pagination links. Use on pages found by web_search.',
     parameters: {
       type: 'object',
       properties: {
@@ -28,45 +140,119 @@ export function apply(ctx: Context): void {
         },
         max_chars: {
           type: 'integer',
-          minimum: 500,
-          maximum: 20000,
-          description: 'Maximum characters of text to return (default 6000).',
+          minimum: MIN_MAX_CHARS,
+          maximum: MAX_MAX_CHARS,
+          description: `Maximum characters of text to return (default ${SINGLE_DEFAULT_MAX_CHARS}).`,
         },
+        provider,
       },
       required: ['url'],
       additionalProperties: false,
     },
     async execute(rawArgs, signal) {
       const args = asObject(rawArgs)
-      const rawUrl = typeof args.url === 'string' ? args.url.trim() : ''
-      if (!rawUrl) throw new Error('url is required')
-
-      let url: URL
-      try {
-        url = new URL(rawUrl)
-      } catch {
-        throw new Error(`invalid URL: ${rawUrl}`)
-      }
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        throw new Error(`unsupported URL protocol: ${url.protocol}`)
-      }
-      if (url.username !== '' || url.password !== '') {
-        throw new Error('url must not contain credentials')
-      }
-
-      const requested = typeof args.max_chars === 'number' ? Math.floor(args.max_chars) : 6000
-      const maxChars = Math.min(20_000, Math.max(500, requested))
+      const url = normalizeUrl(args.url)
+      const explicitProvider = readProvider(ctx, args.provider)
+      const maxChars = readMaxChars(args.max_chars, SINGLE_DEFAULT_MAX_CHARS)
 
       const result = await ctx.webFetch.fetch({
         url: url.toString(),
+        ...(explicitProvider === undefined ? {} : { provider: explicitProvider }),
         ...(signal === undefined ? {} : { signal }),
       })
 
-      const content = result.content.length > maxChars
-        ? `${result.content.slice(0, maxChars)}\n[text truncated at ${maxChars} chars]`
-        : result.content
-
-      return `URL: ${result.url || url.toString()}\nTitle: ${result.title || '(untitled)'}\n\n${content}`
+      return formatFetchResult(result, url.toString(), maxChars)
     },
   }), 'tool:web_fetch')
+
+  ctx.effect(() => ctx.tools.register({
+    name: 'web_fetch_many',
+    description: 'Fetch up to 10 web pages in one call, sequentially. Use for paginated lists or several candidate pages. Optional filter returns only lines containing a phrase plus the preceding line, and reports match counts.',
+    parameters: {
+      type: 'object',
+      properties: {
+        urls: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          maxItems: MAX_BATCH_URLS,
+          description: 'Absolute http(s) URLs to fetch, in order.',
+        },
+        max_chars: {
+          type: 'integer',
+          minimum: MIN_MAX_CHARS,
+          maximum: MAX_MAX_CHARS,
+          description: `Maximum characters of text to return per page (default ${BATCH_DEFAULT_MAX_CHARS}).`,
+        },
+        filter: {
+          type: 'string',
+          description: 'Optional plain-text filter. Only lines containing it (case-insensitive), plus the preceding line, are returned.',
+        },
+        provider,
+      },
+      required: ['urls'],
+      additionalProperties: false,
+    },
+    async execute(rawArgs, signal) {
+      const args = asObject(rawArgs)
+      const rawUrls = args.urls
+      if (!Array.isArray(rawUrls) || rawUrls.length === 0) {
+        throw new Error('urls must be a non-empty array')
+      }
+      if (rawUrls.length > MAX_BATCH_URLS) {
+        throw new Error(`urls must contain at most ${MAX_BATCH_URLS} entries`)
+      }
+      if (args.filter !== undefined && typeof args.filter !== 'string') {
+        throw new Error('filter must be a string')
+      }
+
+      const filter = typeof args.filter === 'string' ? args.filter.trim() : ''
+      const explicitProvider = readProvider(ctx, args.provider)
+      const maxChars = readMaxChars(args.max_chars, BATCH_DEFAULT_MAX_CHARS)
+      const sections: string[] = []
+      let totalMatches = 0
+
+      for (const rawUrl of rawUrls) {
+        signal?.throwIfAborted()
+
+        let url: URL
+        try {
+          url = normalizeUrl(rawUrl)
+        } catch (error) {
+          sections.push(`URL: ${String(rawUrl)}\nERROR: ${(error as Error).message}`)
+          continue
+        }
+
+        const header = [`URL: ${url.toString()}`]
+        try {
+          const result = await ctx.webFetch.fetch({
+            url: url.toString(),
+            ...(explicitProvider === undefined ? {} : { provider: explicitProvider }),
+            ...(signal === undefined ? {} : { signal }),
+          })
+
+          header[0] = `URL: ${result.url || url.toString()}`
+          header.push(`Title: ${result.title || '(untitled)'}`)
+          if (result.pagination?.next !== undefined) header.push(`Next page: ${result.pagination.next}`)
+          if (result.pagination?.last !== undefined) header.push(`Last page: ${result.pagination.last}`)
+
+          let content = result.content
+          if (filter !== '') {
+            const filtered = filterLines(content, filter)
+            totalMatches += filtered.matches
+            header.push(`Matches: ${filtered.matches}`)
+            content = filtered.text || '(no matching lines)'
+          }
+          header.push('', clip(content, maxChars))
+          sections.push(header.join('\n'))
+        } catch (error) {
+          header.push(`ERROR: ${(error as Error).message}`)
+          sections.push(header.join('\n'))
+        }
+      }
+
+      if (filter !== '') sections.push(`Total matches: ${totalMatches}`)
+      return sections.join('\n\n---\n\n')
+    },
+  }), 'tool:web_fetch_many')
 }

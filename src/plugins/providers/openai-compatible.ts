@@ -71,17 +71,44 @@ function textOf(content: readonly ContentBlock[]): string {
     .join('')
 }
 
+/**
+ * Replace unpaired UTF-16 surrogates with U+FFFD.
+ *
+ * DeepSeek's JSON parser rejects lone surrogates, which can appear when text is
+ * truncated at an arbitrary UTF-16 index.
+ */
+function sanitizeSurrogates(text: string): string {
+  let result = ''
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        result += text.slice(index, index + 2)
+        index++
+      } else {
+        result += String.fromCharCode(0xfffd)
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      result += String.fromCharCode(0xfffd)
+    } else {
+      result += text.charAt(index)
+    }
+  }
+  return result
+}
+
 /** Convert one protocol message to an OpenAI-compatible wire message. */
 function toWireMessage(message: Message): WireMessage {
   switch (message.role) {
     case 'system':
     case 'user':
-      return { role: message.role, content: textOf(message.content) }
+      return { role: message.role, content: sanitizeSurrogates(textOf(message.content)) }
     case 'assistant': {
       const calls = message.content.filter(
         (block): block is ToolCallBlock => block.type === 'tool-call',
       )
-      const text = textOf(message.content)
+      const text = sanitizeSurrogates(textOf(message.content))
       return {
         role: 'assistant',
         content: text.length === 0 ? null : text,
@@ -89,7 +116,7 @@ function toWireMessage(message: Message): WireMessage {
           tool_calls: calls.map((call) => ({
             id: call.id,
             type: 'function' as const,
-            function: { name: call.name, arguments: call.arguments },
+            function: { name: call.name, arguments: sanitizeSurrogates(call.arguments) },
           })),
         }),
       }
@@ -97,7 +124,7 @@ function toWireMessage(message: Message): WireMessage {
     case 'tool':
       return {
         role: 'tool',
-        content: textOf(message.content),
+        content: sanitizeSurrogates(textOf(message.content)),
         tool_call_id: message.toolCallId,
       }
   }

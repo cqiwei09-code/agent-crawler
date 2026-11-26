@@ -20,8 +20,8 @@ export interface Config {
 /**
  * Search capability seam (`ctx.webSearch`).
  *
- * Providers register themselves; tools call `search()` without knowing which
- * HTTP API or credentials are used.
+ * Providers register themselves; tools call `search()` without knowing HTTP API
+ * details. An optional `request.provider` forces one registered provider.
  */
 export class WebSearchService extends Service {
   private readonly providers = new Map<string, SearchBackend>()
@@ -52,8 +52,21 @@ export class WebSearchService extends Service {
     return [...this.providers.keys()]
   }
 
-  /** Run one search through the configured primary/fallback pair. */
+  /**
+   * Run one search.
+   *
+   * An explicit `provider` bypasses the configured primary/fallback pair so the
+   * model can switch engines when a query returns poor results.
+   */
   async search(request: SearchRequest): Promise<SearchResult[]> {
+    if (request.provider !== undefined) {
+      const explicit = this.providers.get(request.provider)
+      if (explicit === undefined) {
+        throw new SearchError(`search provider not registered: ${request.provider}`, undefined, false)
+      }
+      return explicit.search(request)
+    }
+
     const primary = this.providers.get(this.provider)
     if (primary === undefined) {
       throw new SearchError(`search provider not registered: ${this.provider}`, undefined, false)

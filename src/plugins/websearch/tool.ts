@@ -18,6 +18,35 @@ function asObject(args: unknown): Record<string, unknown> {
 /** Per-result summary cap; full page text comes from web_fetch. */
 const SUMMARY_LIMIT = 500
 
+/** Slice text without leaving half of a UTF-16 surrogate pair. */
+function safeSlice(text: string, end: number): string {
+  if (end <= 0) return ''
+  if (end >= text.length) return text
+  const last = text.charCodeAt(end - 1)
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end)
+}
+
+/** Resolve an explicit search provider, or `undefined` for the default pair. */
+function readProvider(ctx: Context, value: unknown): string | undefined {
+  if (value === undefined || value === 'auto') return undefined
+  if (typeof value !== 'string') throw new Error('provider must be a string')
+  if (!ctx.webSearch.list().includes(value)) throw new Error(`unknown search provider: ${value}`)
+  return value
+}
+
+/** Build the provider parameter from the currently registered providers. */
+function providerParameter(ctx: Context): Record<string, unknown> {
+  // shortcut: provider 列表在工具注册时快照；运行中新增 provider 需要重新挂载工具。
+  const providers = ctx.webSearch.list()
+  return {
+    type: 'string',
+    enum: ['auto', ...providers],
+    description: providers.length === 0
+      ? 'Search provider. auto uses the configured primary/fallback.'
+      : `Search provider. auto uses the configured primary/fallback; ${providers.join(', ')} forces one provider. Switch providers when results are missing or irrelevant.`,
+  }
+}
+
 /** Format normalized results for the model. */
 function formatResults(results: readonly SearchResult[]): string {
   if (results.length === 0) return 'No search results.'
@@ -33,7 +62,7 @@ function formatResults(results: readonly SearchResult[]): string {
     const summary = result.summary || result.snippet
     if (summary.length > 0) {
       const clipped = summary.length > SUMMARY_LIMIT
-        ? `${summary.slice(0, SUMMARY_LIMIT)} [summary truncated]`
+        ? `${safeSlice(summary, SUMMARY_LIMIT)} [summary truncated]`
         : summary
       lines.push(`   Summary: ${clipped}`)
     }
@@ -43,9 +72,11 @@ function formatResults(results: readonly SearchResult[]): string {
 
 /** Register the model-facing `web_search` tool. */
 export function apply(ctx: Context): void {
+  const provider = providerParameter(ctx)
+
   ctx.effect(() => ctx.tools.register({
     name: 'web_search',
-    description: 'Search the web for candidate sources. Results are leads; use web_fetch to read and verify pages.',
+    description: 'Search the web for candidate sources. Results are leads; use web_fetch to read and verify pages. Switch provider when results are missing or irrelevant.',
     parameters: {
       type: 'object',
       properties: {
@@ -60,6 +91,7 @@ export function apply(ctx: Context): void {
           default: 10,
           description: 'Number of results to return (default 10).',
         },
+        provider,
       },
       required: ['query'],
       additionalProperties: false,
@@ -74,9 +106,11 @@ export function apply(ctx: Context): void {
       if (typeof requested !== 'number' || !Number.isInteger(requested) || requested < 1 || requested > 50) {
         throw new Error('count must be an integer between 1 and 50')
       }
+      const explicitProvider = readProvider(ctx, args.provider)
       const results = await ctx.webSearch.search({
         query,
         count: requested,
+        ...(explicitProvider === undefined ? {} : { provider: explicitProvider }),
         ...(signal === undefined ? {} : { signal }),
       })
       return formatResults(results)

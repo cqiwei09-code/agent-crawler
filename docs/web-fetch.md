@@ -1,17 +1,17 @@
 # Web Fetch 工具设计
 
 > 当前实现：抓取能力拆成 `ctx.webFetch`、DeepSeek Fetch / HTTP provider 和
-> `web_fetch` 工具；provider 选择与 fallback 由
+> `web_fetch` / `web_fetch_many` 工具；provider 选择与 fallback 由
 > [src/core/preset/standard.yml](../src/core/preset/standard.yml) 声明。
 
 ## 1. 目标
 
-提供一个面向模型的 `web_fetch` 工具，把候选 URL 变成可阅读的正文。provider
-与工具分离：
+提供面向模型的单页和批量抓取工具，把候选 URL 变成可阅读的正文：
 
 ```text
-ctx.webFetch  → provider 注册、选择和 fallback
-web_fetch     → 参数校验、调用 ctx.webFetch、裁剪和格式化结果
+ctx.webFetch   → provider 注册、选择、fallback 和显式 provider
+web_fetch      → 单页参数校验、调用 ctx.webFetch、裁剪和格式化
+web_fetch_many → 批量抓取、逐 URL 错误隔离、按行过滤和匹配计数
 ```
 
 当前标准 preset 使用 DeepSeek Fetch 作为主 provider，直接 HTTP 抓取作为可重试
@@ -24,6 +24,8 @@ web_fetch     → 参数校验、调用 ctx.webFetch、裁剪和格式化结果
 - 工具名和参数不随后端变化；
 - 保留继续增加抓取后端的能力；
 - 主后端遇到可重试错误时，可自动切到另一个后端；
+- 模型可显式选择 provider，用 HTTP 后端保留 Markdown 可能丢掉的元数据和分页链接；
+- 批量工具只做有限次顺序抓取，不做队列或调度；
 - 不把厂商字段原样暴露给模型；
 - Core 的 `ctx.tools` 注册表和 Agent Loop 不需要修改。
 
@@ -35,8 +37,9 @@ web_fetch     → 参数校验、调用 ctx.webFetch、裁剪和格式化结果
 Web Fetch 包含以下独立职责：
 
 - DeepSeek Fetch 请求/响应；
-- 直接 HTTP 下载、HTML 转文本和错误诊断；
-- 后端选择和组合；
+- 直接 HTTP 下载、HTML 转文本、分页链接提取和错误诊断；
+- 后端选择、显式 provider 和 fallback；
+- 批量 URL 循环、逐 URL 错误隔离和按行过滤；
 - 错误分类与 fallback；
 - 单元测试和独立文档。
 
@@ -48,13 +51,13 @@ Web Fetch 包含以下独立职责：
 ```text
 src/plugins/web-fetch/
 ├── README.md              # 使用方式和配置
-├── service.ts             # ctx.webFetch：provider 注册、选择和 fallback
-├── tool.ts                # 注册 web_fetch
-├── types.ts               # FetchBackend / FetchRequest / FetchResult / FetchError
+├── service.ts             # ctx.webFetch：provider 注册、选择、fallback 和显式 provider
+├── tool.ts                # 注册 web_fetch / web_fetch_many
+├── types.ts               # FetchBackend / FetchRequest / FetchResult / PaginationLinks / FetchError
 ├── fallback.ts            # 可重试错误时切换 provider
+├── http.ts                # 通用直连 HTTP 抓取 + 分页链接提取 provider 插件
 └── backends/
-    ├── deepseek.ts        # DeepSeek Fetch provider 插件
-    └── http.ts            # 直接 HTTP 抓取 provider 插件
+    └── deepseek.ts        # DeepSeek Fetch provider 插件
 ```
 
 测试放在 `test/web-fetch.test.ts`。
@@ -64,12 +67,12 @@ src/plugins/web-fetch/
 ```mermaid
 flowchart LR
     AL[AgentLoop] -->|schemas / execute| TR[ToolRegistry]
-    TR -->|找到 web_fetch| WT[web-fetch/tool.ts]
+    TR -->|web_fetch / web_fetch_many| WT[web-fetch/tool.ts]
     WT -->|抓取请求| WF[ctx.webFetch]
-    WF -->|主 provider| D[DeepSeek Fetch]
-    WF -->|可重试错误| H[直接 HTTP]
-    D -->|title / markdown| FR[FetchResult]
-    H -->|title / text| FR
+    WF -->|显式 provider 或主 provider| D[DeepSeek Fetch / 直接 HTTP]
+    WF -->|可重试错误| H[另一个 provider]
+    D -->|title / markdown / text / pagination| FR[FetchResult]
+    H -->|title / text / pagination| FR
     FR --> WT
     WT -->|文本结果| TR
     TR -->|tool result| AL
@@ -79,8 +82,9 @@ flowchart LR
 阅读方式：
 
 - `ToolRegistry` 只负责注册和转发，不认识具体抓取服务商。
-- `web-fetch/tool.ts` 负责参数校验、内容裁剪和结果格式化。
-- `ctx.webFetch` 负责 provider 选择和 fallback。
+- `web-fetch/tool.ts` 负责参数校验、批量循环、内容裁剪和结果格式化。
+- `ctx.webFetch` 负责 provider 选择、显式 provider 和 fallback。
+- 显式 `provider` 会直接使用该 provider，不再尝试 fallback。
 - fallback 只在主 provider 失败且错误可重试时发生；不会同时请求两个 provider。
 
 ### 3.2 模块依赖
@@ -98,7 +102,7 @@ web-fetch/backends/deepseek.ts
 ├── ./types.ts
 └── fetch(/v1/tools/fetch)
 
-web-fetch/backends/http.ts
+web-fetch/http.ts
 ├── ./types.ts
 └── fetch(目标页面)
 ```
@@ -113,13 +117,21 @@ web-fetch/backends/http.ts
 ```ts
 export interface FetchRequest {
   url: string
+  /** 显式 provider；由 ctx.webFetch 消费，指定后跳过主/备 fallback。 */
+  provider?: string
   signal?: AbortSignal
+}
+
+export interface PaginationLinks {
+  next?: string
+  last?: string
 }
 
 export interface FetchResult {
   url: string
   title: string
   content: string
+  pagination?: PaginationLinks
 }
 
 export interface FetchBackend {
@@ -136,6 +148,10 @@ export class FetchError extends Error {
 `url` 是后端能确认的最终 URL：HTTP 后端返回重定向后的地址，DeepSeek Fetch
 返回请求 URL。`content` 是后端自己的正文格式：DeepSeek 返回 Markdown，HTTP
 后端返回去掉标签的纯文本。
+
+`pagination` 是可选的下一页/末页提示。只有能读取原始 HTML 的后端（当前是
+HTTP）才会填充；DeepSeek Fetch 返回已转换的 Markdown，通常没有分页链接。
+`provider` 是请求级选择，不改变 preset 的默认主/备配置。
 
 ## 5. DeepSeek Fetch 映射
 
@@ -177,36 +193,48 @@ DeepSeek 对 `url` 的约束：
 
 - `title` → `title`，缺失时为空字符串；
 - `content` → `content`，页面正文 Markdown；
-- 响应不包含最终 URL，`url` 使用规范化后的请求 URL。
+- 响应不包含最终 URL，`url` 使用规范化后的请求 URL；
+- 响应不提供分页链接；需要 `Next page` / `Last page` 时显式使用
+  `provider: http`。
 
-DeepSeek 文档说明抓取结果受目标站点可用性和访问策略影响。
+DeepSeek 文档说明抓取结果受目标站点可用性和访问策略影响。实际测试中，
+DeepSeek Fetch 生成的 Markdown 可能省略上映年份、分页导航等非正文信息；
+HTTP 后端会保留这些纯文本字段，因此批量列表抓取优先显式选择 `http`。
 
 ## 6. HTTP 后端
 
-`backends/http.ts` 是原来的直接抓取逻辑迁移而来，不依赖第三方 API：
+`http.ts` 是原来的直接抓取逻辑迁移而来，不依赖第三方 API：
 
 - 只接受 http(s) URL；
 - 下载上限固定 2 MiB；
 - 超时 20 秒；
 - HTML 去掉 `script/style` 等噪声后转成纯文本，并提取 `<title>`；
+- 从 HTML 提取 `next` / `last` 分页链接：优先看 `rel`、`class`，其次匹配
+  `下一页`、`末页`、`next`、`last` 等常见文本；
 - 非 HTML 的文本/JSON/XML 原样返回；
 - 非 2xx 响应会识别反爬/JavaScript 挑战页并写进错误信息；
 - 网络错误、超时、`408`、`429`、`5xx` 标记为可重试。
+
+分页提取是有意保守的启发式规则，只覆盖常见 WordPress/博客主题。站点使用
+自定义 CSS 类或纯 JavaScript 分页时，`pagination` 可能为空。
 
 它作为标准 preset 的 fallback：当 DeepSeek Fetch 返回可重试错误时，再尝试
 直接抓取同一 URL。两个后端都是只读请求。
 
 ## 7. 工具定义与返回格式
 
+### 7.1 `web_fetch`
+
 ```ts
 {
   name: 'web_fetch',
-  description: 'Fetch one web page and return its readable text, with the final URL and title. Use on pages found by web_search.',
+  description: 'Fetch one web page and return its readable text, with the final URL, title, and any next/last pagination links. Use on pages found by web_search.',
   parameters: {
     type: 'object',
     properties: {
       url: { type: 'string' },
       max_chars: { type: 'integer', minimum: 500, maximum: 20000 },
+      provider: { type: 'string', enum: ['auto', 'deepseek', 'http'] },
     },
     required: ['url'],
     additionalProperties: false,
@@ -215,22 +243,86 @@ DeepSeek 文档说明抓取结果受目标站点可用性和访问策略影响�
 ```
 
 - `url`：必填，绝对 http(s) URL，不能带用户名/密码；
-- `max_chars`：输出正文上限，默认 6000，最小 500，最大 20000。
+- `max_chars`：输出正文上限，默认 6000，最小 500，最大 20000；
+- `provider`：`auto` 使用 preset 的主/备 provider；指定 `deepseek` 或 `http`
+  时只使用该 provider，不触发 fallback。枚举值由 `ctx.webFetch.list()` 在
+  工具注册时生成。
 
 返回格式：
 
 ```text
 URL: https://example.com/article
 Title: Example article
+Next page: https://example.com/list/page/2
+Last page: https://example.com/list/page/23
 
 正文……
 ```
 
-正文超过 `max_chars` 时截断并追加：
+`Next page` / `Last page` 只在后端提供分页信息时出现。正文超过 `max_chars`
+时截断并追加：
 
 ```text
 [text truncated at 6000 chars]
 ```
+
+### 7.2 `web_fetch_many`
+
+```ts
+{
+  name: 'web_fetch_many',
+  description: 'Fetch up to 10 web pages in one call, sequentially. Use for paginated lists or several candidate pages. Optional filter returns only lines containing a phrase plus the preceding line, and reports match counts.',
+  parameters: {
+    type: 'object',
+    properties: {
+      urls: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 10 },
+      max_chars: { type: 'integer', minimum: 500, maximum: 20000 },
+      filter: { type: 'string' },
+      provider: { type: 'string', enum: ['auto', 'deepseek', 'http'] },
+    },
+    required: ['urls'],
+    additionalProperties: false,
+  },
+}
+```
+
+- `urls`：1–10 个绝对 http(s) URL，按数组顺序串行抓取；
+- `max_chars`：每一页的输出上限，默认 4000；
+- `filter`：可选纯文本过滤（大小写不敏感）。只保留包含该文本的行及紧邻的
+  上一行，用于在分页列表中保留“标题 + 目标字段”这类成对信息；
+- `provider`：与 `web_fetch` 相同。
+
+批量返回格式：
+
+```text
+URL: https://example.com/list
+Title: Paged list
+Matches: 4
+
+四渡-HD1080P/2160P-MKV-中文字幕
+上映年份：2026
+孤军突围-HD1080P/2160P-MKV-中文字幕
+上映年份：2026
+...
+
+---
+
+URL: https://example.com/missing
+ERROR: HTTP 404 Not Found for ...
+
+---
+
+Total matches: 8
+```
+
+行为约定：
+
+- 单个 URL 校验或抓取失败时写入 `ERROR:` 段落，继续处理后续 URL；
+- `filter` 为空或省略时返回每页正文，不做行过滤；
+- `Matches` 是该页匹配行数，`Total matches` 是整批匹配行数；
+- 每页正文仍受 `max_chars` 截断；
+- 工具不自动跟随 `Next page`；模型读取分页提示后自行组织下一批 URL；
+- 当前最多 10 个 URL，23 页列表需要 3 次批量调用。
 
 ## 8. 配置
 
@@ -263,6 +355,8 @@ provider 选择与 fallback 由
 - `fallback: none` 时不创建备用 provider；
 - provider 插件从 `apiKeyEnv` / `baseURLEnv` 指定的环境变量读取配置；
 - `web-fetch-http` 不读取密钥；
+- `web_fetch` / `web_fetch_many` 的 `provider` 参数可以覆盖单次调用的默认
+  选择；显式选择不触发 fallback；
 - 修改 preset 后需要重启 TUI，运行中的会话不会重新读取工具列表。
 
 ## 9. 错误与 fallback
@@ -300,6 +394,17 @@ DeepSeek Fetch 使用 OpenAI-compatible 错误格式：
 备用后端失败 → 返回备用后端错误
 ```
 
+显式 `provider` 时：
+
+```text
+provider 已注册 → 只调用该 provider，不触发 fallback
+provider 未注册 → 返回不可重试的 FetchError
+```
+
+`web_fetch_many` 在工具层隔离错误：单个 URL 的 4xx、网络错误或 URL 校验失败
+只写入该 URL 的 `ERROR:` 段落，其余 URL 继续抓取。批量工具不会因为一个失败
+而整体抛错，也不会自动重试。
+
 当前不实现自动重试、退避、熔断或多级 fallback 链。
 
 ## 10. 测试
@@ -311,9 +416,12 @@ DeepSeek Fetch 使用 OpenAI-compatible 错误格式：
 - DeepSeek 可重试失败后切到 HTTP 后端；
 - DeepSeek 不可重试失败（如 404）不触发 fallback；
 - `FallbackFetchBackend` 不处理不可重试错误；
-- HTTP 后端提取 HTML 标题和正文，忽略 script/style；
+- 显式 `provider: http` 跳过 DeepSeek 和 fallback；
+- HTTP 后端提取 HTML 标题、正文和 next/last 分页链接；
 - HTTP 后端识别本地 `850` 反爬挑战页；
-- 非 http(s)、非法 URL、带凭据 URL 会被工具层拒绝。
+- `web_fetch_many` 按行过滤、输出逐页匹配数、总计匹配数和逐 URL 错误；
+- `web_fetch_many` 拒绝空 URL 列表、超过 10 个 URL 和非字符串 filter；
+- 非 http(s)、非法 URL、带凭据 URL 和未知 provider 会被工具层拒绝。
 
 真实站点和真实 DeepSeek Fetch 只做手动 smoke test，避免网络和计费影响
 默认测试。
@@ -322,15 +430,30 @@ DeepSeek Fetch 使用 OpenAI-compatible 错误格式：
 
 - 多后端结果聚合；
 - 多级 fallback 链、重试次数、退避和熔断；
+- 自动跟随 `Next page` 的爬取队列、并发调度和去重；
+- 基于 CSS 选择器或结构化 schema 的字段抽取；
+- 内容质量检测和“成功但丢字段”时的自动换后端；
 - 缓存、条件请求（`ETag` / `Last-Modified`）；
 - PDF、图片、音视频解析；
 - JavaScript 渲染；
 - 来源白名单执行；
 - 真实 API 的 CI 测试。
 
+`web_fetch_many` 是有限批量的顺序抓取，不是 crawler。需要持续抓取、并发上限、
+跨页去重或定时调度时，应新增独立的 crawler/scheduler 插件，而不是继续扩展
+这个工具。
+
 ## 12. 当前约定
 
 - 当前标准 preset 使用 DeepSeek Fetch 主抓取、直接 HTTP fallback；
 - DeepSeek Fetch 与 Search 共用 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`；
-- `web_fetch` 接收单个 URL，不做链接跟随或批量抓取；
-- 搜索结果仍只作为候选来源；需要正文时由模型调用 `web_fetch`。
+- `web_fetch` 接收单个 URL；`web_fetch_many` 接收 1–10 个 URL，按顺序抓取；
+- `web_fetch_many` 的 `filter` 是纯文本行过滤，匹配行加前一行，并输出逐页和
+  总计匹配数；
+- 显式 `provider` 跳过 fallback；不指定时使用 preset 的主/备 provider；
+- HTTP 后端返回纯文本和 next/last 分页提示；DeepSeek 后端返回 Markdown，
+  通常没有分页提示且可能丢字段；
+- 批量工具不自动跟随分页，分页 URL 由模型根据 `Last page` 或页面规则组织；
+- 单次提问受 AgentLoop 的 24 轮上限；23 页列表用 `web_fetch_many` 约 3 次
+  批量调用，其余轮次留给站点定位和最终回答；
+- 搜索结果仍只作为候选来源；需要正文时由模型调用抓取工具。

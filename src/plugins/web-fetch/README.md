@@ -2,11 +2,12 @@
 
 ## 职责
 
-提供抓取能力 seam 和面向模型的 `web_fetch` 工具：
+提供抓取能力 seam 和面向模型的抓取工具：
 
 ```text
-ctx.webFetch   抓取 provider 注册、选择和 fallback
-web_fetch      参数校验、抓取调用、正文裁剪和格式化
+ctx.webFetch       抓取 provider 注册、选择、fallback 和显式 provider
+web_fetch          单页参数校验、抓取、正文裁剪和格式化
+web_fetch_many     批量抓取、逐 URL 错误隔离、按行过滤和匹配计数
 ```
 
 具体 provider：
@@ -19,11 +20,12 @@ GET  {目标 URL}（直接 HTTP）
 ## 文件
 
 - `service.ts`：`WebFetchService` / `ctx.webFetch`，provider 注册和 fallback。
-- `tool.ts`：注册 `web_fetch`，不 import 具体 provider。
-- `types.ts`：`FetchBackend`、`FetchRequest`、`FetchResult`、`FetchError`。
+- `tool.ts`：注册 `web_fetch` / `web_fetch_many`，不 import 具体 provider。
+- `types.ts`：`FetchBackend`、`FetchRequest`、`FetchResult`、`PaginationLinks`、
+  `FetchError`。
 - `fallback.ts`：按可重试错误切换 provider。
 - `backends/deepseek.ts`：DeepSeek Fetch provider 插件。
-- `backends/http.ts`：直接 HTTP 抓取 provider 插件。
+- `http.ts`：通用直连 HTTP 抓取 provider 插件，并提取 next/last 分页链接。
 
 ## 组合方式
 
@@ -55,5 +57,20 @@ provider 配置优先读取 `apiKey` / `baseURL`；未提供时读取对应的�
 
 ## 工具参数
 
+`web_fetch`：
+
 - `url`：绝对 http(s) URL，不能带用户名或密码；
-- `max_chars`：正文上限，500–20000，默认 6000。
+- `max_chars`：正文上限，500–20000，默认 6000；
+- `provider`：`auto`（默认，走主/备 provider）或已注册的 provider，如 `http`、
+  `deepseek`。显式 provider 不触发 fallback。
+
+`web_fetch_many`：
+
+- `urls`：1–10 个绝对 http(s) URL，按顺序抓取；
+- `max_chars`：每页正文上限，500–20000，默认 4000；
+- `filter`：可选纯文本过滤，只返回包含该文本的行及其上一行，并统计匹配数；
+- `provider`：同 `web_fetch`。
+
+批量结果中的单个 URL 失败会写成 `ERROR:` 段落，不影响其余 URL。HTTP provider
+会返回 `Next page` / `Last page` 提示；DeepSeek provider 不解析 HTML，通常没有
+分页信息。

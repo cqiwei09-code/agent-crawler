@@ -5,8 +5,8 @@
 >
 > **状态说明：本教程中的 `CrawlerService`、`FetcherService`、scheduler
 > 及相关代码都是教学示例，尚未在本仓库的项目代码中实现。** 仓库当前已包含
-> `web_search`、`web_fetch`、`read_file`、preset 插件管理和 TUI；这些实现
-> 与本教程的并发爬虫示例是两套代码。
+> `web_search`、`web_fetch`、`web_fetch_many`、`read_file`、preset 插件管理和
+> TUI；这些实现与本教程的并发爬虫示例是两套代码。
 >
 > 示例基于 `@deepseek-ai/cordis` 4.0.5，需要 Node.js 24.9+（与本仓库
 > `engines` 要求一致）。完整示例已在 Node.js 24.9.0 上实际运行通过。
@@ -1024,9 +1024,9 @@ await ctx.fiber.dispose()
 
 ## 12. 和本仓库的关系
 
-本仓库的 `src/plugins/web-fetch/` 是一个单页抓取插件：`service.ts` 负责
-provider 选择和 fallback，`backends/` 负责 HTTP 请求、大小限制、HTML 转文本
-和错误诊断，但不维护队列，也不调度。
+本仓库的 `src/plugins/web-fetch/` 提供单页和有限批量抓取：`service.ts` 负责
+provider 选择、显式 provider 和 fallback，`backends/` 负责 HTTP 请求、大小
+限制、HTML 转文本、分页链接提取和错误诊断，但不维护队列，也不调度。
 
 本教程的 `FetcherService` 对应它的“发起 HTTP 请求”职责；HTML 解析在
 `CrawlerService` 里用正则简化实现，`CrawlerService` 还在此基础上增加队列、
