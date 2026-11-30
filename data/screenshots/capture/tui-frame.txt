@@ -1,0 +1,52 @@
+┌ [1m[38;5;141mAgent Crawler v0.1.0[0m ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                                                                                                                                              │
+│[38;5;141m  █████╗[39m      [1mAgent Crawler[0m                                                                                                                           [1mWelcome[0m │
+│[38;5;141m ██╔══██╗[39m     [2mResearch, fetch, trace[0m                                                                                                     [2mAsk a research topic[0m │
+│[38;5;141m ███████║[39m                                                                                                                                 [2m───────────────────[0m │
+│[38;5;141m ██╔══██║[39m                                                                                                                                            [1mCommands[0m │
+│[38;5;141m ╚═╝  ╚═╝[39m                                                                                                                                               [2m/help[0m │
+│                                                                                                                                                      [2m/status[0m │
+│ [2mdeepseek / deepseek-flash[0m                                                                                                                           [2m/session[0m │
+│ [2m~/agent-crawler[0m                                                                                                                                       [2m/model[0m │
+│                                                                                                                                                        [2m/copy[0m │
+│                                                                                                                                                       [2m/clear[0m │
+│                                                                                                                                                        [2m/exit[0m │
+[2m└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+[0m
+ [32m✓[39m [2mNew session started[0m
+
+╭─[2m you [0m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ > 请先调用一次 web_search 搜索 "Tavily Extract API documentation"（count 5），再调用一次 web_fetch 抓取最相关页面原文，最后用不超过 8 行中文总结并给出 URL。 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+[32m●[39m [1mweb_search[0m [2m{"query": "Tavily Extract API documentation", "count": 5}[0m
+  [2m⎿[0m [2mDone · 3031 chars · 1.4s[0m
+[32m●[39m [1mweb_fetch[0m [2m{"url": "https://docs.tavily.com/documentation/api-reference/endpoint/extract", "max_chars": 8000}[0m
+  [2m⎿[0m [2mDone · 8142 chars · 147ms[0m
+[32m●[39m [1mweb_fetch[0m [2m{"url": "https://docs.tavily.com/documentation/api-reference/endpoint/extract.md", "max_chars": 10000}[0m
+  [2m⎿[0m [2mDone · 10128 chars · 95ms[0m
+
+ [1mTavily Extract API 要点[0m
+
+ [38;5;141m1. [39m接口为 [2mPOST https://api.tavily.com/extract[0m，鉴权用 Bearer API Key；一次支持单个 URL 或最多 20 个 URL 批量抽取。
+ [38;5;141m2. [39m必填参数只有 [2murls[0m；可选 [2mquery[0m（按意图对内容块重排）、[2mchunks_per_source[0m（1–5，默认 3，仅配合 query 生效）。
+ [38;5;141m3. [2m[39mextract_depth[0m：[2mbasic[0m（默认，1 credit/5 次成功抽取）或 [2madvanced[0m（含表格与嵌入内容，2 credits/5 次）。
+ [38;5;141m4. [39m其他可选：[2minclude_images[0m、[2minclude_favicon[0m、[2minclude_published_date[0m(beta)、[2mformat[0m(markdown/text，默认 markdown)、[2mtimeout[0m(1–60s)、[2minclude_usage[0m。
+ [38;5;141m5. [39m返回 HTTP 200 时需同时检查 [2mresults[0m 与 [2mfailed_results[0m 两个数组，即使全失败也可能只有空 [2mresults[0m，且输出顺序不保证。
+ [38;5;141m6. [39m官方还提供参数最佳实践页面（query 用于长文档精抽取等），可作为补充阅读。
+
+ 来源：
+ [38;5;141m- [39mTavily Extract API Reference — [4m[34mhttps://docs.tavily.com/documentation/api-reference/endpoint/extract（原文[0m
+ .md：[4m[34mhttps://docs.tavily.com/documentation/api-reference/endpoint/extract.md）[0m
+ [38;5;141m- [39mBest Practices for Extract — [4m[34mhttps://docs.tavily.com/documentation/best-practices/best-practices-extract.md[0m
+
+
+ [2m  Enter send  ·  Shift+Enter newline  ·  /help commands[0m
+
+[38;5;141m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[7m[39m [0m
+[38;5;141m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[2m[39m~/agent-crawler  ·  screenshot-web-fetch-evidence  ·  tools ready
+deepseek / deepseek-flash  ·  ctx —  ·  tokens —  ·  cost —  ·  Ctrl+D exit
+
+
+

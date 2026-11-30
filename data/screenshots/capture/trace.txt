@@ -1,0 +1,32 @@
+[+ 0.051s] tools registered: web_search, web_fetch, web_fetch_many, read_file
+[+ 0.056s] POST https://api.deepseek.com/chat/completions
+[+ 0.250s] HTTP 200 | 194ms | https://api.deepseek.com/chat/completions
+[+ 1.162s] agentLoop.onToolCall web_search {"query": "Tavily Extract API documentation", "count": 5}
+[+ 1.162s] tool.execute.start web_search {"query": "Tavily Extract API documentation", "count": 5}
+[+ 1.164s] POST https://api.deepseek.com/v1/tools/search
+[+ 1.165s] POST https://api.tavily.com/search
+[+ 1.166s] POST https://google.serper.dev/search
+[+ 1.620s] HTTP 200 | 456ms | https://api.deepseek.com/v1/tools/search
+[+ 1.932s] HTTP 200 | 767ms | https://api.tavily.com/search
+[+ 3.655s] HTTP 200 | 2488ms | https://google.serper.dev/search
+[+ 4.416s] tool.execute.done | 3031 chars
+[+ 4.416s] agentLoop.onToolResult web_search | 3031 chars
+[+ 4.416s] POST https://api.deepseek.com/chat/completions
+[+ 4.553s] HTTP 200 | 137ms | https://api.deepseek.com/chat/completions
+[+ 5.636s] agentLoop.onToolCall web_fetch {"url": "https://docs.tavily.com/documentation/api-reference/endpoint/extract", "provider": "auto", "max_chars": 6000}
+[+ 5.636s] tool.execute.start web_fetch {"url": "https://docs.tavily.com/documentation/api-reference/endpoint/extract", "provider": "auto", "max_chars": 6000}
+[+ 5.638s] POST https://api.deepseek.com/v1/tools/fetch
+[+ 5.805s] HTTP 200 | 167ms | https://api.deepseek.com/v1/tools/fetch
+[+ 5.839s] tool.execute.done | 6142 chars
+[+ 5.839s] agentLoop.onToolResult web_fetch | 6142 chars
+[+ 5.839s] POST https://api.deepseek.com/chat/completions
+[+ 5.955s] HTTP 200 | 115ms | https://api.deepseek.com/chat/completions
+[+ 6.810s] agentLoop.onToolCall web_fetch {"url": "https://docs.tavily.com/documentation/api-reference/endpoint/extract.md", "provider": "auto", "max_chars": 8000}
+[+ 6.810s] tool.execute.start web_fetch {"url": "https://docs.tavily.com/documentation/api-reference/endpoint/extract.md", "provider": "auto", "max_chars": 8000}
+[+ 6.811s] POST https://api.deepseek.com/v1/tools/fetch
+[+ 6.915s] HTTP 200 | 104ms | https://api.deepseek.com/v1/tools/fetch
+[+ 6.917s] tool.execute.done | 8127 chars
+[+ 6.917s] agentLoop.onToolResult web_fetch | 8127 chars
+[+ 6.918s] POST https://api.deepseek.com/chat/completions
+[+ 7.310s] HTTP 200 | 392ms | https://api.deepseek.com/chat/completions
+[+ 9.543s] final answer written to data/screenshots/capture/answer.md (786 chars)
