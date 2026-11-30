@@ -1,9 +1,16 @@
+/** How a search request combines its providers. */
+export type SearchStrategy = 'cascade' | 'parallel'
+
 /** Normalized search request accepted by a web search backend. */
 export interface SearchRequest {
   query: string
   count?: number
   /** Explicit registered provider; bypasses quality-based selection. */
   provider?: string
+  /** Optional query category override; defaults to a heuristic label. */
+  category?: string
+  /** Overrides the service strategy for this call. */
+  strategy?: SearchStrategy
   signal?: AbortSignal
 }
 

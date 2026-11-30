@@ -70,10 +70,13 @@ export class DeepSeekFetchBackend implements FetchBackend {
         // Keep the raw response text when the error body is not JSON.
       }
       const status = response.status
+      // DeepSeek reports "failed to fetch URL" as 404, which means this backend
+      // could not read the page, not that the URL itself is invalid. Other
+      // providers may still succeed, so 404 stays retryable here.
       throw new FetchError(
         `DeepSeek fetch ${status}: ${message}`,
         status,
-        status === 408 || status === 429 || status >= 500,
+        status === 404 || status === 408 || status === 429 || status >= 500,
       )
     }
 
@@ -88,10 +91,19 @@ export class DeepSeekFetchBackend implements FetchBackend {
       )
     }
 
+    const content = stringOf(payload.content)
+    if (content === '') {
+      throw new FetchError(
+        `DeepSeek fetch returned no readable content: ${target.toString()}`,
+        response.status,
+        true,
+      )
+    }
+
     return {
       url: target.toString(),
       title: stringOf(payload.title),
-      content: stringOf(payload.content),
+      content,
     }
   }
 }

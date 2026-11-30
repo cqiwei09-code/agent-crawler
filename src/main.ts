@@ -132,7 +132,7 @@ async function main(): Promise<void> {
         json: options.json,
       })
     } else {
-      await runTui(agent)
+      await runTui(agent, ctx.webSearch)
     }
   } catch (error) {
     process.stderr.write(`agent-crawler: ${error instanceof Error ? error.message : String(error)}\n`)

@@ -58,11 +58,13 @@ pnpm test
 preset loader/resolver 和一次性任务输出；`src/core` 放 scope、session、
 support、Agent、turn loop、LLM 协议/客户端、system prompt、工具注册表和通用
 preset registry；`src/plugins/providers` 放具体模型 provider；
-`src/plugins/websearch` 放搜索 seam、DeepSeek/Tavily/Serper provider 和
-`web_search` 工具；`src/plugins/web-fetch` 放抓取 seam、DeepSeek Fetch/Tavily
-Extract/Serper Scrape/HTTP provider 和 `web_fetch` / `web_fetch_many` 工具；
+`src/plugins/tool-memory` 放通用工具经验沉淀插件；`src/plugins/websearch`
+放搜索 seam、DeepSeek/Tavily/Serper provider 和 `web_search` 工具；
+`src/plugins/web-fetch` 放抓取 seam、DeepSeek Fetch/Tavily Extract/Serper
+Scrape/HTTP provider 和 `web_fetch` / `web_fetch_many` 工具；
 `src/tools` 放其余具体工具插件
 （`read-file`）；
 `src/core/preset/standard.yml` 放 YAML 插件组合；`docs/` 放 Cordis 教程、
-preset、模块依赖图、产品需求和 Web Search/Fetch 设计说明。
-根目录 `test/` 放 Agent Loop、preset、provider、websearch 和 web-fetch 测试。
+preset、模块依赖图、产品需求、Web Search/Fetch 设计和 tool-memory 设计。
+根目录 `test/` 放 Agent Loop、preset、provider、tool-memory、websearch 和
+web-fetch 测试。

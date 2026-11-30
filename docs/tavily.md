@@ -1,26 +1,25 @@
 # Tavily 后端（Search 与 Extract）
 
-> 当前状态：已实现。Tavily 同时接入 `ctx.webSearch` 和 `ctx.webFetch`：
-> `web-search-tavily` 提供搜索，`web-fetch-tavily` 提供正文提取。
-> 搜索的 provider 排序见 [websearch.md](websearch.md)。
+Tavily 同时接入搜索和抓取：`web-search-tavily` 提供搜索，`web-fetch-tavily`
+提供正文提取。排序逻辑见 [websearch.md](websearch.md)。
 
 ## 1. 目标
 
-在统一接口后面接入两个 Tavily 能力：
+在统一接口后面接入两个能力：
 
 ```text
 POST https://api.tavily.com/search    → SearchBackend
 POST https://api.tavily.com/extract   → FetchBackend
 ```
 
-约束：
+约定：
 
-- 使用现有 `SearchBackend` / `FetchBackend` 接口；
+- 用现有的 `SearchBackend` / `FetchBackend` 接口；
 - 工具名和参数不变；
-- 搜索一次只使用一个 provider；
-- 正文提取结果映射成 `FetchResult`，不把厂商字段直接暴露给模型；
+- 搜索一次只用一个 provider；
+- 抓取结果映射成 `FetchResult`，不把厂商字段暴露给模型；
 - Core、AgentLoop、TUI 不感知 Tavily；
-- 鉴权、请求和响应映射留在 provider 插件内。
+- 鉴权、请求和响应映射留在插件内。
 
 ## 2. 文件与依赖
 
@@ -31,21 +30,21 @@ test/websearch.test.ts
 test/web-fetch.test.ts
 ```
 
-两个插件都注册到各自的能力 seam：
+两个插件注册到各自的 seam：
 
 ```text
 web-search-tavily → ctx.webSearch.register({ name: 'tavily', ... })
 web-fetch-tavily  → ctx.webFetch.register({ name: 'tavily', ... })
 ```
 
-两者复用同一组环境变量：
+共用同一组环境变量：
 
 ```env
 TAVILY_API_KEY=
 TAVILY_BASE_URL=https://api.tavily.com
 ```
 
-缺少 `TAVILY_API_KEY` 时两个插件都会在启动时报错。
+缺 `TAVILY_API_KEY` 时两个插件都在启动时报错。
 
 ## 3. Tavily Search
 

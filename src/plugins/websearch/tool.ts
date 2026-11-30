@@ -47,6 +47,35 @@ function providerParameter(ctx: Context): Record<string, unknown> {
   }
 }
 
+/** Query categories used by provider statistics. */
+const CATEGORIES = ['general', 'academic', 'news', 'code', 'product']
+
+/** Resolve a strategy argument; `auto` keeps the service default. */
+function readStrategy(value: unknown): 'cascade' | 'parallel' | undefined {
+  if (value === undefined || value === 'auto') return undefined
+  if (value !== 'cascade' && value !== 'parallel') {
+    throw new Error('strategy must be "auto", "cascade" or "parallel"')
+  }
+  return value
+}
+
+/** Resolve a category argument; unknown values fall back to the heuristic. */
+function readCategory(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') throw new Error('category must be a string')
+  if (value === 'auto') return undefined
+  if (!CATEGORIES.includes(value)) throw new Error(`unknown category: ${value}`)
+  return value
+}
+
+/** One-line view of which provider tends to be effective for this category. */
+function statsHint(ctx: Context, category: string): string {
+  const rows = ctx.webSearch.statsFor(category)
+  if (rows.length === 0) return ''
+  const parts = rows.map(({ provider, calls, rate }) => `${provider} ${Math.round(rate * 100)}%/${calls}`)
+  return `\n\n[stats: ${category}] ${parts.join(' · ')}`
+}
+
 /** Format normalized results for the model. */
 function formatResults(results: readonly SearchResult[]): string {
   if (results.length === 0) return 'No search results.'
@@ -92,6 +121,16 @@ export function apply(ctx: Context): void {
           description: 'Number of results to return (default 10).',
         },
         provider,
+        category: {
+          type: 'string',
+          enum: ['auto', ...CATEGORIES],
+          description: 'Optional query category for provider statistics. auto uses a keyword heuristic.',
+        },
+        strategy: {
+          type: 'string',
+          enum: ['auto', 'cascade', 'parallel'],
+          description: 'auto uses the configured strategy. cascade stops at the first good provider; parallel calls every provider, merges and deduplicates by URL.',
+        },
       },
       required: ['query'],
       additionalProperties: false,
@@ -107,13 +146,20 @@ export function apply(ctx: Context): void {
         throw new Error('count must be an integer between 1 and 50')
       }
       const explicitProvider = readProvider(ctx, args.provider)
-      const results = await ctx.webSearch.search({
+      const category = readCategory(args.category)
+      const strategy = readStrategy(args.strategy)
+      const result = await ctx.webSearch.searchDetailed({
         query,
         count: requested,
         ...(explicitProvider === undefined ? {} : { provider: explicitProvider }),
+        ...(category === undefined ? {} : { category }),
+        ...(strategy === undefined ? {} : { strategy }),
         ...(signal === undefined ? {} : { signal }),
       })
-      return formatResults(results)
+      const merged = result.contributions === undefined
+        ? ''
+        : `\n\n[merged: ${result.contributions.map((item) => `${item.provider} ${item.count}`).join(' · ')}]`
+      return formatResults(result.results) + merged + statsHint(ctx, result.category)
     },
   }), 'tool:web_search')
 }

@@ -7,11 +7,17 @@
 id: standard
 
 plugins:
+  - id: tool-memory
+    name: tool-memory
+    config:
+      file: default
+
   - id: web-search-service
     name: web-search-service
     config:
       provider: deepseek
       fallback: tavily
+      strategy: parallel
 
   - id: web-search-tavily
     name: web-search-tavily
@@ -35,7 +41,10 @@ plugins:
     name: web-fetch-service
     config:
       provider: deepseek
-      fallback: http
+      fallbacks:
+        - tavily
+        - serper
+        - http
 
   - id: web-fetch-deepseek
     name: web-fetch-deepseek

@@ -2,6 +2,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import { FallbackFetchBackend } from './fallback.ts'
 import { FetchError } from './types.ts'
 import type { FetchBackend, FetchRequest, FetchResult } from './types.ts'
+import type { ToolMemoryService } from '../tool-memory/index.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -13,8 +14,31 @@ declare module '@deepseek-ai/cordis' {
 export interface Config {
   /** Primary provider id, such as `deepseek` or `http`. */
   provider?: string
-  /** Optional provider id used after a retryable primary failure. */
-  fallback?: string
+  /** Provider ids tried after a retryable failure, in order. */
+  fallbacks?: string[]
+}
+
+/** Memory tool id used for provider experience. */
+const MEMORY_TOOL = 'web_fetch'
+
+/**
+ * Coarse site category used by the memory counters.
+ *
+ * It only decides which counters to update; it never changes how a page is
+ * scored or returned.
+ */
+export function categoryOf(url: string): string {
+  let host = ''
+  try {
+    host = new URL(url).hostname.toLowerCase()
+  } catch {
+    return 'general'
+  }
+  if (host.includes('wikipedia') || host.includes('wiki')) return 'wiki'
+  if (host.includes('github') || host.includes('gitlab')) return 'code'
+  if (host.includes('news') || host.includes('blog') || host.includes('medium')) return 'news'
+  if (host.includes('docs') || host.includes('developer')) return 'docs'
+  return 'general'
 }
 
 /**
@@ -22,16 +46,25 @@ export interface Config {
  *
  * Providers register themselves; tools call `fetch()` without knowing HTTP API
  * details. An optional `request.provider` forces one registered provider.
+ *
+ * Without an explicit provider the configured chain is tried in order. When
+ * `ctx.toolMemory` is mounted, per-category success history reorders the chain
+ * and every attempt is recorded.
  */
 export class WebFetchService extends Service {
   private readonly providers = new Map<string, FetchBackend>()
   private readonly provider: string
-  private readonly fallback: string
+  private readonly fallbacks: readonly string[]
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'webFetch')
     this.provider = config.provider ?? 'deepseek'
-    this.fallback = config.fallback ?? 'none'
+    this.fallbacks = config.fallbacks ?? []
+  }
+
+  /** Optional: the preset may omit the memory plugin. */
+  private memory(): ToolMemoryService | undefined {
+    return this.ctx.reflect.get('toolMemory') as ToolMemoryService | undefined
   }
 
   /** Register one fetch provider. */
@@ -52,34 +85,83 @@ export class WebFetchService extends Service {
     return [...this.providers.keys()]
   }
 
+  /** Chain order for one category: learned score first, configured order on ties. */
+  private order(category: string): string[] {
+    const names = [this.provider, ...this.fallbacks]
+      .filter((name, index, all) => name !== 'none' && all.indexOf(name) === index)
+    const memory = this.memory()
+    return memory === undefined ? names : memory.rank(MEMORY_TOOL, category, names)
+  }
+
+  /**
+   * Wrap one backend so each attempt updates the memory.
+   *
+   * `useful` means "returned a non-empty page". This is deliberately weak: the
+   * memory should not guess content quality, only whether the backend worked.
+   */
+  private observed(name: string, backend: FetchBackend, category: string): FetchBackend {
+    const memory = this.memory()
+    if (memory === undefined) return backend
+    return {
+      name,
+      async fetch(request: FetchRequest): Promise<FetchResult> {
+        const startedAt = performance.now()
+        try {
+          const result = await backend.fetch(request)
+          await memory.record(MEMORY_TOOL, name, category, {
+            useful: result.content.trim() !== '',
+            latencyMs: performance.now() - startedAt,
+          })
+          return result
+        } catch (error) {
+          await memory.recordFailure(MEMORY_TOOL, name, category, performance.now() - startedAt)
+          throw error
+        }
+      },
+    }
+  }
+
   /**
    * Fetch one page.
    *
-   * An explicit `provider` bypasses the configured primary/fallback pair so the
-   * model can choose a text-preserving backend for metadata or pagination.
+   * An explicit `provider` bypasses the configured chain so the model can choose
+   * a text-preserving backend for metadata or pagination.
    */
   async fetch(request: FetchRequest): Promise<FetchResult> {
+    const category = categoryOf(request.url)
+
     if (request.provider !== undefined) {
       const explicit = this.providers.get(request.provider)
       if (explicit === undefined) {
         throw new FetchError(`fetch provider not registered: ${request.provider}`, undefined, false)
       }
-      return explicit.fetch(request)
+      return this.observed(explicit.name, explicit, category).fetch(request)
     }
 
-    const primary = this.providers.get(this.provider)
-    if (primary === undefined) {
-      throw new FetchError(`fetch provider not registered: ${this.provider}`, undefined, false)
+    const chain: FetchBackend[] = []
+    for (const name of this.order(category)) {
+      const backend = this.providers.get(name)
+      if (backend === undefined) {
+        throw new FetchError(`fetch provider not registered: ${name}`, undefined, false)
+      }
+      chain.push(this.observed(name, backend, category))
     }
 
-    if (this.fallback === 'none' || this.fallback === this.provider) {
-      return primary.fetch(request)
+    if (chain.length === 0) {
+      throw new FetchError('no fetch providers registered', undefined, false)
     }
+    if (chain.length === 1) {
+      return (chain[0] as FetchBackend).fetch(request)
+    }
+    return new FallbackFetchBackend(chain).fetch(request)
+  }
 
-    const secondary = this.providers.get(this.fallback)
-    if (secondary === undefined) {
-      throw new FetchError(`fallback fetch provider not registered: ${this.fallback}`, undefined, false)
-    }
-    return new FallbackFetchBackend(primary, secondary).fetch(request)
+  /** Provider counters for one category, sorted by effective rate. */
+  statsFor(category: string): Array<{ provider: string; calls: number; rate: number }> {
+    return (this.memory()?.rows(MEMORY_TOOL, category) ?? []).map((row) => ({
+      provider: row.option,
+      calls: row.entry.calls,
+      rate: row.effectiveRate,
+    }))
   }
 }

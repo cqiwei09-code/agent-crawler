@@ -5,7 +5,7 @@
 提供抓取能力 seam 和面向模型的抓取工具：
 
 ```text
-ctx.webFetch       抓取 provider 注册、选择、fallback 和显式 provider
+ctx.webFetch       抓取 provider 注册、选择、fallback 链、经验排序和显式 provider
 web_fetch          单页参数校验、抓取、正文裁剪和格式化
 web_fetch_many     批量抓取、逐 URL 错误隔离、按行过滤和匹配计数
 ```
@@ -40,7 +40,10 @@ GET  {目标 URL}（直接 HTTP）
   name: web-fetch-service
   config:
     provider: deepseek
-    fallback: http
+    fallbacks:
+      - tavily
+      - serper
+      - http
 
 - id: web-fetch-deepseek
   name: web-fetch-deepseek
@@ -69,7 +72,8 @@ GET  {目标 URL}（直接 HTTP）
 
 provider 配置优先读取 `apiKey` / `baseURL`；未提供时读取对应的环境变量。
 `web-fetch-http` 不需要密钥；`web-fetch-serper` 缺少 `SERPER_API_KEY` 时警告并
-跳过。设计说明见 [docs/web-fetch.md](../../../docs/web-fetch.md)。
+跳过。`fallbacks` 按顺序尝试，只有可重试错误才前进到下一个后端；挂载
+[tool-memory](../../../docs/tool-memory.md) 时按站点类别重排。设计说明见 [docs/web-fetch.md](../../../docs/web-fetch.md)。
 
 ## 工具参数
 

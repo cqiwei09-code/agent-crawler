@@ -1,24 +1,24 @@
 # Serper 后端（Search 与 Scrape）
 
-> 当前状态：代码、本地测试和真实 Search / Scrape 冒烟均已完成。Serper 仍是
-> 可选 provider，缺少密钥时会警告并跳过，不影响标准 preset 启动。
+Serper 同时接入搜索和抓取。它是可选 provider：没有密钥就跳过，不影响标准
+preset 启动。
 
 ## 1. 目标
 
-在统一接口后面接入 Serper 的两个能力：
+在统一接口后面接入两个能力：
 
 ```text
 POST https://google.serper.dev/search   → SearchBackend
 POST https://scrape.serper.dev          → FetchBackend
 ```
 
-约束：
+约定：
 
-- 使用现有 `SearchBackend` / `FetchBackend` 接口；
-- 搜索结果只作为候选来源，正文由 `web_fetch` 获取；
-- 抓取结果统一映射为 `FetchResult`；
-- 密钥、请求和响应映射留在 provider 插件内；
-- 不因为新增 Serper 而强制所有用户配置第三份密钥。
+- 用现有的 `SearchBackend` / `FetchBackend` 接口；
+- 搜索结果只是线索，正文交给 `web_fetch`；
+- 抓取结果映射成 `FetchResult`；
+- 密钥、请求和响应映射留在插件内；
+- 不强制所有用户配置第三份密钥。
 
 ## 2. 文件与配置
 

@@ -1,85 +1,70 @@
 # Web Search 工具设计
 
-> 当前实现：搜索能力拆成 `ctx.webSearch`、DeepSeek/Tavily/Serper provider 和
-> `web_search` 工具；provider 组合由
-> [src/core/preset/standard.yml](../src/core/preset/standard.yml) 声明，
-> `auto` 模式按历史检索质量动态排序。
+`web_search` 让模型搜索网页，并把不同厂商的 API 藏在 provider 插件里。
+组合由 [standard.yml](../src/core/preset/standard.yml) 声明。
 
 ## 1. 目标
 
-提供一个面向模型的 `web_search` 工具，并把厂商协议隔离在 provider 插件内：
-
 ```text
-ctx.webSearch  → provider 注册、质量评分、自动排序和显式选择
-web_search     → 参数校验、调用 ctx.webSearch、格式化结果
+ctx.webSearch  → 注册 provider、评分、排序、选 provider
+web_search     → 校验参数、调用 ctx.webSearch、格式化结果
 ```
 
-设计要求：
+几条约定：
 
-- 使用统一的 `SearchBackend` 接口；
-- 工具名和参数不随后端变化；
-- 新 provider 只新增 `backends/*.ts` 和 preset 条目；
-- 一次搜索只返回一个 provider 的结果，不做多引擎结果合并；
-- 不指定 provider 时，优先使用历史质量更高的后端；
-- 单次调用可显式指定 provider，用于人工换引擎重试；
-- 搜索结果只作为候选来源，正文证据继续由 `web_fetch` 获取；
-- Core、AgentLoop 和 TUI 不感知具体搜索服务商。
-
-`web_fetch` 使用同一套 provider 组合方式，设计见
-[web-fetch.md](web-fetch.md)。
+- 所有 provider 实现同一个 `SearchBackend` 接口；
+- 工具名和参数不随厂商变化；
+- 加一个 provider 只需要新增 `backends/*.ts` 和一行 preset；
+- 搜索结果只是线索，正文交给 `web_fetch`；
+- Core、AgentLoop 和 TUI 不知道具体用了哪家搜索服务。
 
 ## 2. 目录
 
 ```text
 src/plugins/websearch/
 ├── README.md              # 使用方式和配置
-├── service.ts             # ctx.webSearch：provider 注册、质量评分和排序
+├── service.ts             # ctx.webSearch
 ├── tool.ts                # 注册 web_search
 ├── types.ts               # SearchBackend / SearchRequest / SearchResult / SearchError
 └── backends/
-    ├── deepseek.ts        # DeepSeek Search provider 插件
-    ├── tavily.ts          # Tavily Search provider 插件
-    └── serper.ts          # Serper Search provider 插件
+    ├── deepseek.ts
+    ├── tavily.ts
+    └── serper.ts
 ```
 
-测试放在 `test/websearch.test.ts`。
+测试在 `test/websearch.test.ts`。
 
-### 2.1 运行时架构
+### 2.1 调用链
 
-```mermaid
-flowchart LR
-    AL[AgentLoop] -->|schemas / execute| TR[ToolRegistry]
-    TR -->|web_search| WT[websearch/tool.ts]
-    WT -->|search| WS[ctx.webSearch]
-    WS -->|按质量排序| P1[provider 1]
-    WS -->|质量不足或失败| P2[provider 2]
-    WS -->|继续尝试| P3[provider 3]
-    P1 -->|SearchResult[]| WS
-    P2 -->|SearchResult[]| WS
-    P3 -->|SearchResult[]| WS
-    WS -->|质量最高的结果| WT
-    WT -->|文本结果| TR
-    TR -->|tool result| AL
+```text
+AgentLoop
+   │  ctx.tools.execute('web_search', args)
+   ▼
+ToolRegistry
+   │
+   ▼
+websearch/tool.ts         参数校验、格式化结果
+   │  ctx.webSearch.search(request)
+   ▼
+ctx.webSearch             评分、排序、选 provider
+   │
+   ├──▶ deepseek
+   ├──▶ tavily
+   └──▶ serper
 ```
 
-阅读方式：
-
-- `ToolRegistry` 只负责注册和转发，不认识具体搜索服务商；
-- `websearch/tool.ts` 负责参数校验和结果格式化；
-- `ctx.webSearch` 负责注册、排序、调用和评分更新；
-- 工具传入的 `provider` 会跳过排序，直接调用该 provider；
-- 自动模式不会同时请求多个 provider。
+数据是逐层返回的：provider 返回 `SearchResult[]`，`ctx.webSearch` 决定用哪份，
+工具层再转成文本给模型。工具层只认 `ctx.webSearch`，不 import 任何 provider。
 
 ## 3. 后端接口
-
-`types.ts` 定义统一协议：
 
 ```ts
 export interface SearchRequest {
   query: string
   count?: number
-  /** 显式 provider；跳过质量排序。 */
-  provider?: string
+  provider?: string      // 指定后跳过排序
+  category?: string      // 统计用的查询类别
+  strategy?: 'cascade' | 'parallel'
   signal?: AbortSignal
 }
 
@@ -104,93 +89,138 @@ export class SearchError extends Error {
 }
 ```
 
-厂商字段统一转换成 `SearchResult`，由工具层格式化；工具和 Core 不接触厂商
-原始 JSON。
+各厂商的原始 JSON 在 provider 里转换成 `SearchResult`。工具层和 Core 看不到
+厂商字段。
 
-## 4. 质量自适应选择
+## 4. 怎么选 provider
 
 ### 4.1 初始顺序
 
-`WebSearchService` 的配置：
+preset 里配置：
 
 ```yaml
 provider: deepseek
 fallback: tavily
 ```
 
-初始候选顺序是：
+候选顺序是：
 
-1. `provider`；
-2. `fallback`；
-3. 其余已注册 provider，按注册顺序。
+1. `provider`
+2. `fallback`
+3. 其余已注册 provider，按注册顺序
 
-`provider` / `fallback` 只是初始偏好，不是永远固定的主备关系。
+这两个值只是起点，后面会被学习结果调整。
 
 ### 4.2 单次评分
 
-每次成功搜索后，对结果计算 0–1 分：
+每次成功搜索后，给结果打一个 0–1 的分数：
 
-| 维度 | 权重 | 说明 |
+| 维度 | 权重 | 怎么算 |
 | --- | --- | --- |
-| 可用结果数 | 0.40 | 有标题、http(s) URL 和摘要的结果数，目标为 `min(count, 10)` |
-| 域名多样性 | 0.25 | 不同域名数，4 个及以上记满分 |
-| 摘要长度 | 0.20 | 优先 `summary`，其次 `snippet`，160 字符记满分 |
-| 查询词覆盖 | 0.15 | 结果标题/摘要包含查询词的比例；无空格的中文查询按二元组切分 |
+| 可用结果数 | 0.40 | 有标题、http(s) URL 和摘要的条数，目标 `min(count, 10)` |
+| 域名多样性 | 0.25 | 不同域名数，4 个以上满分 |
+| 摘要长度 | 0.20 | 优先 `summary`，其次 `snippet`，160 字符满分 |
+| 查询词覆盖 | 0.15 | 标题和摘要里出现查询词的比例 |
 
-评分是启发式规则，不做语义相关性判断，也不调用额外模型。
+中文这类没有空格的查询，按相邻两个字切开再算覆盖率。
 
-### 4.3 自动尝试
+这只是启发式规则，不判断语义相关性，也不额外调用模型。
+
+### 4.3 两种策略
+
+`auto` 模式有两种做法，preset 的 `strategy` 或单次调用的 `strategy` 参数决定：
+
+| 策略 | 做法 | 请求数 |
+| --- | --- | --- |
+| `cascade`（默认） | 逐个尝试，够好就停 | 1 到 N |
+| `parallel` | 同时调用全部，合并去重 | N |
+
+#### cascade
 
 ```text
-按当前质量分从高到低排列 provider
+按分数从高到低排列 provider
 逐个调用：
-  成功 → 记录本次质量，保留目前质量最高的结果
-        ≥ 0.75 → 停止，返回最高质量结果
-        < 0.75 → 继续尝试下一个
-  失败 → 降低该 provider 的质量分，继续尝试下一个
+  成功 → 记录质量，保留当前最好的结果
+        分数 ≥ 0.75 → 停止并返回
+        分数 < 0.75 → 继续下一个
+  失败 → 扣分，继续下一个
 全部失败 → 抛出最后一个错误
 ```
 
-规则：
+补充规则：
 
-- 每个 provider 保存一个运行平均分，首次分数等于该次结果质量；
-- 失败一次扣 0.15，最低为 0；
-- 下一次搜索从更新后的分数重新排序，因此差结果会降低该 provider 的优先级；
-- 分数只保存在当前进程内，重启后重置；
-- 自动模式遇到鉴权、参数等不可重试错误也会继续尝试其他 provider；只有全部
-  provider 都失败时才抛错；
-- 空结果数组是成功结果，质量为 0，会继续尝试下一个；
-- 不做并发请求、结果合并、重试退避或熔断。
+- 每个 provider 有一个运行平均分，第一次就等于本次质量分；
+- 失败一次扣 0.15，最低 0；
+- 下次搜索按新分数重新排序，差结果会自动往后排；
+- 鉴权错误、参数错误这类不可重试失败也会继续尝试下一家；
+- 空结果算成功但质量为 0，会继续下一个。
 
-### 4.4 显式 provider
+#### parallel
+
+```text
+按分数排列 provider
+同时调用全部 provider
+按 provider 顺序、逐条交错合并
+  URL 重复（小写比较）→ 只保留第一次出现
+  某家失败 → 记录，不影响其他家
+全部失败 → 抛出最后一个错误
+合并结果截断到 count
+```
+
+要点：
+
+- 分数高的 provider 排前面，它的结果也排在前面；
+- 交错合并让每家都有机会进入前几条，不会被一家占满；
+- 返回文本会附一行 `[merged: deepseek 8 · tavily 6 · serper 6]`；
+- 请求数和计费是 cascade 的 N 倍，延迟取决于最慢的一家。
+
+单次调用可以用 `strategy: "cascade"` 覆盖 preset 的默认值。
+
+### 4.4 跨会话经验
+
+经验沉淀交给通用的 [tool-memory](tool-memory.md) 插件。`web_search` 上报
+`option=provider`、`category=查询类别`，排序时优先用 memory 里的学习分数。
+没挂载 `tool-memory` 时退回进程内学习。
+
+TUI 的 `/status` 会显示各类别的有效率和调用次数；返回文本末尾也有一行
+`[stats: <category>]`。
+
+### 4.5 显式 provider
 
 `provider` 参数不是 `auto` 时：
 
-- provider 未注册 → 返回不可重试的 `SearchError`；
-- provider 已注册 → 只调用它一次，不参与排序，不尝试其他 provider；
-- 显式调用的结果仍会更新该 provider 的质量分，影响以后的 `auto` 排序。
+- 未注册 → 返回不可重试的 `SearchError`；
+- 已注册 → 只调它一次，不排序，不尝试其他家；
+- 结果仍会更新质量分和经验统计。
 
-工具 schema 的枚举由 `ctx.webSearch.list()` 在工具注册时生成。
+工具 schema 的枚举由 `ctx.webSearch.list()` 在注册工具时生成。
+
+### 4.6 Provider 总表
+
+| provider | 说明 | 密钥 |
+| --- | --- | --- |
+| `deepseek` | DeepSeek Search | `DEEPSEEK_API_KEY` |
+| `tavily` | Tavily Search | `TAVILY_API_KEY` |
+| `serper` | Serper Search | `SERPER_API_KEY`（可选） |
+
+Serper 是可选的：没有 `SERPER_API_KEY` 时插件在 stderr 打一行提示然后跳过，
+preset 仍能启动。DeepSeek 和 Tavily 缺密钥会直接启动失败。
 
 ## 5. DeepSeek Search 映射
 
 ### 5.1 请求
 
+```text
+POST {DEEPSEEK_BASE_URL}/v1/tools/search
+Authorization: Bearer <DEEPSEEK_API_KEY>
+```
+
 ```json
 {
-  "query": "DeepSeek V4 模型 发布",
-  "count": 10
+  "query": "AI Agent",
+  "max_results": 10
 }
 ```
-
-请求 URL：
-
-```text
-{DEEPSEEK_BASE_URL}/v1/tools/search
-```
-
-默认 `https://api.deepseek.com/v1/tools/search`，鉴权使用
-`Authorization: Bearer <DEEPSEEK_API_KEY>`。
 
 ### 5.2 响应
 
@@ -198,11 +228,11 @@ fallback: tavily
 {
   "results": [
     {
-      "title": "DeepSeek V4 模型发布",
-      "url": "https://example.com/deepseek-v4",
-      "snippet": "短摘要",
-      "summary": "长摘要",
-      "site_name": "Example News",
+      "title": "示例标题",
+      "url": "https://example.com/article",
+      "snippet": "摘要",
+      "summary": "更长的摘要",
+      "site_name": "Example",
       "date": "2026-06-01T00:00:00+00:00",
       "authority": 3
     }
@@ -212,14 +242,13 @@ fallback: tavily
 
 映射规则：
 
-- `snippet`、`summary` 原样保留，工具优先使用 `summary`；
+- `results[].title/url/snippet/summary` 直接对应 `SearchResult`；
 - `site_name` → `siteName`；
-- `site_name`、`date` 可能为 `null`；
+- `date` 缺失时不填；
 - `authority` 为 `-1` 表示未知；
-- 空结果数组是正常结果，不是错误。
+- 空数组是正常结果，不是错误。
 
-Tavily 的请求和响应映射见 [tavily.md](tavily.md)；Serper 见
-[serper.md](serper.md)。
+Tavily 见 [tavily.md](tavily.md)，Serper 见 [serper.md](serper.md)。
 
 ## 6. 工具定义
 
@@ -233,6 +262,8 @@ Tavily 的请求和响应映射见 [tavily.md](tavily.md)；Serper 见
       query: { type: 'string' },
       count: { type: 'integer', minimum: 1, maximum: 50 },
       provider: { type: 'string', enum: ['auto', 'deepseek', 'tavily', 'serper'] },
+      category: { type: 'string', enum: ['auto', 'general', 'academic', 'news', 'code', 'product'] },
+      strategy: { type: 'string', enum: ['auto', 'cascade', 'parallel'] },
     },
     required: ['query'],
     additionalProperties: false,
@@ -240,13 +271,13 @@ Tavily 的请求和响应映射见 [tavily.md](tavily.md)；Serper 见
 }
 ```
 
-- `query`：搜索词，1–128 字符；
-- `count`：返回条数，默认 10；
-- `provider`：可选；`auto` 使用质量排序，其他值强制使用该已注册 provider。
+- `query`：1–128 字符；
+- `count`：默认 10；
+- `provider`：`auto` 走排序，其他值强制用指定 provider；
+- `category`：`auto` 用关键词猜，其他值指定统计类别；
+- `strategy`：`auto` 用 preset 配置，`cascade` 逐个试，`parallel` 同时调。
 
-站点、日期、权威度和摘要由后端归一化后返回，不作为工具参数。
-
-## 7. 工具返回格式
+## 7. 返回格式
 
 ```text
 1. DeepSeek V4 模型发布
@@ -259,17 +290,29 @@ Tavily 的请求和响应映射见 [tavily.md](tavily.md)；Serper 见
 2. ...
 ```
 
-每条 `Summary` 最多保留 500 字符，超出时追加 `[summary truncated]`。正文证据
-统一交给 `web_fetch`。
+每条 `Summary` 最多 500 字符，超出会加 `[summary truncated]`。正文交给
+`web_fetch`。
+
+有统计记录时，末尾会多一行：
+
+```text
+[stats: academic] deepseek 89%/12 · tavily 76%/8
+```
 
 ## 8. 配置
 
 ```yaml
+- id: tool-memory
+  name: tool-memory
+  config:
+    file: default
+
 - id: web-search-service
   name: web-search-service
   config:
     provider: deepseek
     fallback: tavily
+    strategy: parallel
 
 - id: web-search-tavily
   name: web-search-tavily
@@ -292,61 +335,54 @@ Tavily 的请求和响应映射见 [tavily.md](tavily.md)；Serper 见
 
 规则：
 
-- `provider` 是初始首选，`fallback` 是初始次选；
-- `fallback: none` 时只把 `provider` 放在初始首位；
-- provider 插件从 `apiKeyEnv` / `baseURLEnv` 读取配置；
-- DeepSeek 和 Tavily 缺少密钥会在启动时报错；
-- Serper 是可选 provider，缺少 `SERPER_API_KEY` 时打印警告并跳过注册；
-- 修改 preset 后需要重启 TUI，运行中的会话不会重新读取工具列表。
+- `provider` 是首选，`fallback` 是次选；
+- `strategy` 是 `auto` 的默认策略；
+- `fallback: none` 时只把 `provider` 放在第一位；
+- provider 插件从 `apiKeyEnv` / `baseURLEnv` 读配置；
+- DeepSeek、Tavily 缺密钥启动失败，Serper 缺密钥只跳过；
+- 改完 preset 要重启 TUI，运行中的会话不会重新读取。
 
 ## 9. 错误处理
 
-`SearchError` 携带 `status` 与 `retryable`，供日志和调用方诊断：
-
-```ts
-new SearchError(message, status, retryable)
-```
-
-常见分类：
+`SearchError` 带 `status` 和 `retryable`：
 
 - 网络错误、超时：可重试；
 - `408`、`429`、`5xx`：可重试；
-- `400`、`401`、`402`、`403`、`404`、`422` 等：不可重试；
-- 本地查询为空、`count` 越界：不可重试。
+- `400`、`401`、`402`、`403`、`404`、`422`：不可重试；
+- 查询为空、`count` 越界：不可重试。
 
-自动模式不按 `retryable` 决定是否继续；任何 provider 失败都会降低其评分并
-尝试下一个。显式 `provider` 时错误直接返回给工具层。
+`cascade` 不看 `retryable`，任何失败都会继续下一家。显式 `provider` 时错误
+直接返回。
 
 ## 10. 测试
 
-`test/websearch.test.ts` 使用本地 HTTP 服务，不访问真实 API：
+`test/websearch.test.ts` 用本地 HTTP 服务，不访问真实 API：
 
-- DeepSeek、Tavily、Serper 的请求 header/body 和结果映射；
-- 工具输出包含 title、URL、date、authority 和截断后的 summary；
-- 空 query、count 越界会被工具层拒绝；
-- 低质量首选 provider 会继续调用次选，返回质量更高的结果；
-- 下一次搜索会优先使用上次质量更高的 provider；
+- 三家 provider 的请求头和 body、结果映射；
+- 输出里的 title、URL、date、authority 和截断；
+- 空 query、count 越界被拒绝；
+- 低质量首选会继续调用次选；
+- 下次搜索优先用质量更高的 provider；
 - 显式 provider 跳过排序，未知 provider 被拒绝；
-- schema 的 provider enum 只包含 `auto` 和已注册 provider。
+- `parallel` 同时调用全部、按 URL 去重、单家失败不影响整体；
+- 默认策略是 `cascade`；
+- memory 中的历史有效率会改变顺序；
+- 重复查询标记为 `retried`。
 
-真实搜索只做手动 smoke test，不放进默认测试，避免网络和计费。
+真实搜索只做手动 smoke test，不进默认测试。
 
 ## 11. 暂不做
 
-- 多后端结果聚合或去重；
-- 多级 fallback 链、重试次数、退避和熔断；
-- 搜索缓存或跨进程持久化质量分；
-- 语义相关性评分或模型辅助重排；
-- 搜索结果页面的自动抓取；
-- 来源白名单执行；
-- `ori_question` / `localization`；
-- 真实 API 的 CI 测试。
+- 多后端结果的语义重排（`parallel` 只按 URL 去重）；
+- 多级 fallback 链、退避和熔断；
+- 搜索缓存；
+- 语义相关性评分或模型重排；
+- 自动抓取搜索结果页；
+- 来源白名单。
 
 ## 12. 当前约定
 
-- 标准 preset 注册 DeepSeek、Tavily、Serper，初始首选 DeepSeek、次选 Tavily；
-- `auto` 按历史结果质量排序，质量阈值固定为 0.75；
-- 显式 provider 跳过排序；provider 列表在工具注册时快照；
-- `count` 默认 10，范围 1–50；Tavily 单次最多返回 20 条；
-- 搜索只返回摘要，正文由 `web_fetch` 获取；每条摘要最多 500 字符；
-- `query` 原样传给搜索后端，不在工具层解释 `site:`、`after:` 等语法。
+- 标准 preset 注册 DeepSeek、Tavily、Serper，默认 `strategy: parallel`；
+- 显式 provider 跳过排序，provider 列表在注册工具时快照；
+- 工具只依赖 `ctx.webSearch`，不 import provider；
+- Core 不感知搜索服务商。

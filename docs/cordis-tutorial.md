@@ -1,21 +1,19 @@
 # 用 Cordis 构建高并发、持续运行的爬虫 Agent
 
-> 这是一篇案例驱动教程。我们从第一个 Cordis 插件开始，逐步做出一个
-> **有并发上限、能去重、能定时持续抓取、能优雅停止**的爬虫 Agent。
+> 这是一篇案例教程。从第一个 Cordis 插件开始，一步步做出一个有并发上限、
+> 能去重、能定时抓取、能优雅停止的爬虫 Agent。
 >
-> **状态说明：本教程中的 `CrawlerService`、`FetcherService`、scheduler
-> 及相关代码都是教学示例，尚未在本仓库的项目代码中实现。** 仓库当前已包含
-> `web_search`、`web_fetch`、`web_fetch_many`、`read_file`、preset 插件管理和
-> TUI；这些实现与本教程的并发爬虫示例是两套代码。
+> **教程里的 `CrawlerService`、`FetcherService`、scheduler 都是教学示例，
+> 仓库里没有这些代码。** 仓库实际有 `web_search`、`web_fetch`、
+> `web_fetch_many`、`read_file`、preset 和 TUI，和教程的并发爬虫是两套代码。
 >
-> 示例基于 `@deepseek-ai/cordis` 4.0.5，需要 Node.js 24.9+（与本仓库
-> `engines` 要求一致）。完整示例已在 Node.js 24.9.0 上实际运行通过。
+> 示例基于 `@deepseek-ai/cordis` 4.0.5，需要 Node.js 24.9+（和仓库
+> `engines` 一致），已在 24.9.0 上跑通。
 >
-> **阅读建议：** 本文是 Cordis 教学示例，不是项目 API 文档。第 1–6 节
-> 理解 Context、Service、effect 和并发控制；第 7–10 节看完整爬虫示例；
-> 第 12 节看当前仓库对应关系。项目架构请优先阅读
-> [module-dependencies.md](module-dependencies.md)、
-> [preset.md](preset.md) 和 [websearch.md](websearch.md)。
+> 阅读建议：第 1–6 节讲 Context、Service、effect 和并发控制；第 7–10 节是
+> 完整爬虫示例；第 12 节讲和仓库的对应关系。看项目架构请先读
+> [module-dependencies.md](module-dependencies.md)、[preset.md](preset.md)
+> 和 [websearch.md](websearch.md)。
 
 ## 目录
 

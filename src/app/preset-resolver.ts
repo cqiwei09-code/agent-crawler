@@ -9,6 +9,10 @@ type ModuleLoader = () => Promise<Plugin>
  * keys to concrete modules. Core preset code never imports these modules.
  */
 const modules: Record<string, ModuleLoader> = {
+  'tool-memory': async () => {
+    const { ToolMemoryService } = await import('../plugins/tool-memory/index.ts')
+    return ToolMemoryService
+  },
   'web-search-service': async () => {
     const { WebSearchService } = await import('../plugins/websearch/service.ts')
     return WebSearchService

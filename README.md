@@ -19,12 +19,12 @@
   和质量自适应选择。
 - [Web Fetch 设计](docs/web-fetch.md)：DeepSeek Fetch、Tavily Extract、
   Serper Scrape 与直接 HTTP 后端，单页/批量抓取、分页提示和 fallback。
-- [Web 工具扩展说明](docs/web-tools-extension.md)：Serper/Tavily 接入、
-  搜索质量评分与自适应 provider 排序、配置和验证边界。
 - [Tavily 后端](docs/tavily.md)：Tavily Search 与 Extract 的请求、响应映射和
   错误分类。
 - [Serper 后端](docs/serper.md)：Serper Search 与 Scrape 的请求、响应映射和
   可选启用方式。
+- [Tool Memory 设计](docs/tool-memory.md)：通用工具经验沉淀插件、文件格式、
+  有效率算法和 `web_search` 的接入方式。
 - [Preset 与插件管理](docs/preset.md)：preset 为什么不认识具体工具，以及
   Cordis fiber、插件挂载/卸载和代际管理机制。
 
@@ -75,9 +75,9 @@ Serper 缺少密钥时只警告并跳过，不影响启动。模型也可在单�
 中显式指定 provider，显式选择会跳过质量排序。修改 preset 后需要重启 TUI；
 运行中的会话不会重新读取工具列表。
 
-`web_fetch` 同样由 preset 组合：当前使用 DeepSeek Fetch 作为主抓取后端，
-可重试错误时切到直接 HTTP 抓取；Tavily Extract 和 Serper Scrape 作为可显式
-选择的 provider。DeepSeek Fetch 与 DeepSeek Search 共用
+`web_fetch` 同样由 preset 组合：当前按 DeepSeek Fetch → Tavily Extract →
+Serper Scrape → 直接 HTTP 的顺序尝试，只有可重试错误才前进到下一个后端。
+挂载 `tool-memory` 后，链顺序会按站点类别的历史成功率调整。DeepSeek Fetch 与 DeepSeek Search 共用
 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`；Tavily Extract 复用
 `TAVILY_API_KEY`，Serper Scrape 复用 `SERPER_API_KEY`。模型可在单次调用中
 指定 `provider: http`、`tavily`、`serper` 或 `deepseek`；显式选择会跳过
@@ -130,6 +130,9 @@ agent-crawler/
 │   ├── product-requirements.md    # 产品需求与验收边界
 │   ├── tavily.md                  # Tavily Search / Extract
 │   ├── serper.md                  # Serper Search / Scrape
+│   ├── tool-memory.md             # 通用工具经验沉淀插件
+│   ├── tui.md                     # TUI 交互设计
+│   ├── tui-style.md               # TUI 视觉风格约束
 │   ├── web-fetch.md               # web_fetch 能力设计
 │   └── websearch.md               # web_search 能力设计
 ├── src/
@@ -139,9 +142,7 @@ agent-crawler/
 │   │   ├── preset-loader.ts       # YAML → PresetDefinition
 │   │   ├── preset-resolver.ts     # resolver key → 插件模块
 │   │   ├── run.ts                 # 一次性任务与报告输出
-│   │   ├── tui.ts                 # pi-tui 交互式聊天
-│   │   ├── tui.md                 # TUI 交互设计
-│   │   └── tui-style.md           # TUI 视觉风格约束
+│   │   └── tui.ts                 # pi-tui 交互式聊天
 │   ├── core/
 │   │   ├── scope/
 │   │   │   ├── index.ts           # 作用域标记读取与事件路由（上游复制）
@@ -240,7 +241,8 @@ pnpm test
 - `test/preset.test.ts`：验证 YAML preset 解析，以及 mount/unmount 对工具注册的影响；
 - `test/provider.test.ts`：通过本地 OpenAI-compatible 响应验证 Seed provider 映射；
 - `test/websearch.test.ts`：通过本地 HTTP 服务验证 DeepSeek/Tavily/Serper 请求、
-  结果映射、显式 provider，以及按历史质量切换 provider；
+  结果映射、显式 provider、按历史质量切换 provider，以及统计文件的学习和
+  重复查询降权；
 - `test/web-fetch.test.ts`：通过本地 HTTP 服务验证 DeepSeek Fetch、Tavily
   Extract、Serper Scrape 请求/响应、可重试错误的 fallback、显式 provider 选择、
   HTML 标题/正文/分页链接提取、`web_fetch_many` 批量过滤与逐 URL 错误、反爬
@@ -276,13 +278,19 @@ pnpm test
   fallback。`web_fetch_many` 单次最多 10 个 URL，按顺序抓取，单个 URL 失败
   不会中断整批。
 - `read_file` 只读 UTF-8 文本，路径限制在启动时的工作目录内。
-- 没有持久化和自动 LLM provider 路由；LLM provider 由 `LLM_PROVIDER`
-  固定选择，每次运行创建并释放一个新 session。YAML preset 只支持启动时
-  组合插件，不做运行时热切换。
+- 没有 session 持久化和自动 LLM provider 路由；LLM provider 由
+  `LLM_PROVIDER` 固定选择，每次运行创建并释放一个新 session。`tool-memory`
+  是唯一的跨会话持久化，且只记录计数。YAML preset 只支持启动时组合插件，
+  不做运行时热切换。
 - 搜索工具和 provider 由 preset YAML 组合；当前标准 preset 注册 DeepSeek、
   Tavily 和 Serper。`auto` 按每个 provider 的近期结果质量排序，初始首选
   DeepSeek、次选 Tavily；质量不足或调用失败时继续尝试下一个，显式 `provider`
-  则跳过排序。质量分数只保存在当前进程内，重启后重置。
+  则跳过排序。默认 `strategy: parallel`，`auto` 会并发调用三家并合并去重；
+  单次调用可用 `strategy: "cascade"` 退回逐个尝试。跨会话经验由
+  `tool-memory` 插件承担：调用次数、有效次数、重复
+  查询次数和失败次数按查询类别写入项目 `.agent-crawler/tool-memory.json`，
+  下次启动按类别有效率调整顺序；类别可用 `web_search` 的 `category` 参数指定。
+  详见 [docs/tool-memory.md](docs/tool-memory.md)。
 - `web_fetch` 的 provider 同样由 preset 组合；当前使用 DeepSeek Fetch 主抓取、
   直接 HTTP fallback，Tavily Extract 和 Serper Scrape 可按需显式选择。需要
   分页链接或保留年份等 HTML 文本时选 `http`。Serper 缺少密钥时搜索和抓取

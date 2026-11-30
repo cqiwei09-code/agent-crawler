@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolRegistry } from '../src/core/tools/registry.ts'
@@ -12,6 +15,7 @@ import { FallbackFetchBackend } from '../src/plugins/web-fetch/fallback.ts'
 import { WebFetchService } from '../src/plugins/web-fetch/service.ts'
 import * as webFetchTool from '../src/plugins/web-fetch/tool.ts'
 import { FetchError } from '../src/plugins/web-fetch/types.ts'
+import { ToolMemoryService } from '../src/plugins/tool-memory/index.ts'
 import type { FetchBackend } from '../src/plugins/web-fetch/types.ts'
 
 /** Start a local server on an ephemeral port and return its base URL. */
@@ -154,7 +158,7 @@ test('web_fetch falls back to HTTP when Tavily Extract fails per URL', async () 
   const ctx = new Context()
   try {
     await ctx.plugin(ToolRegistry)
-    await ctx.plugin(WebFetchService, { provider: 'tavily', fallback: 'http' })
+    await ctx.plugin(WebFetchService, { provider: 'tavily', fallbacks: ['http'] })
     await ctx.plugin(tavilyFetch, { apiKey: 'tavily-key', baseURL: tavilyURL })
     await ctx.plugin(httpFetch)
     await ctx.plugin(webFetchTool)
@@ -247,7 +251,7 @@ test('web_fetch falls back to the HTTP backend after a retryable DeepSeek failur
   const ctx = new Context()
   try {
     await ctx.plugin(ToolRegistry)
-    await ctx.plugin(WebFetchService, { provider: 'deepseek', fallback: 'http' })
+    await ctx.plugin(WebFetchService, { provider: 'deepseek', fallbacks: ['http'] })
     await ctx.plugin(deepseekFetch, { apiKey: 'test-key', baseURL: primaryURL })
     await ctx.plugin(httpFetch)
     await ctx.plugin(webFetchTool)
@@ -267,7 +271,7 @@ test('web_fetch falls back to the HTTP backend after a retryable DeepSeek failur
   }
 })
 
-test('web_fetch reports DeepSeek 404 without trying the fallback', async () => {
+test('web_fetch keeps a DeepSeek 404 retryable so other providers can try', async () => {
   let primaryCalls = 0
   let secondaryCalls = 0
 
@@ -283,7 +287,7 @@ test('web_fetch reports DeepSeek 404 without trying the fallback', async () => {
     secondaryCalls++
     request.resume()
     response.writeHead(200, { 'content-type': 'text/html' })
-    response.end('<title>Should not be used</title>')
+    response.end('<title>Fallback page</title><p>Fallback body.</p>')
   })
   const primaryURL = await listen(primary)
   const secondaryURL = await listen(secondary)
@@ -291,23 +295,18 @@ test('web_fetch reports DeepSeek 404 without trying the fallback', async () => {
   const ctx = new Context()
   try {
     await ctx.plugin(ToolRegistry)
-    await ctx.plugin(WebFetchService, { provider: 'deepseek', fallback: 'http' })
+    await ctx.plugin(WebFetchService, { provider: 'deepseek', fallbacks: ['http'] })
     await ctx.plugin(deepseekFetch, { apiKey: 'test-key', baseURL: primaryURL })
     await ctx.plugin(httpFetch)
     await ctx.plugin(webFetchTool)
 
-    await assert.rejects(
-      () => ctx.tools.execute('web_fetch', JSON.stringify({ url: `${secondaryURL}/page` })),
-      (error: Error) => {
-        assert.ok(error instanceof FetchError)
-        assert.equal(error.status, 404)
-        assert.equal(error.retryable, false)
-        assert.match(error.message, /no readable content/)
-        return true
-      },
+    const output = await ctx.tools.execute(
+      'web_fetch',
+      JSON.stringify({ url: `${secondaryURL}/page` }),
     )
+    assert.match(output, /Title: Fallback page/)
     assert.equal(primaryCalls, 1)
-    assert.equal(secondaryCalls, 0)
+    assert.equal(secondaryCalls, 1)
   } finally {
     await ctx.fiber.dispose()
     await Promise.all([close(primary), close(secondary)])
@@ -323,12 +322,12 @@ test('FallbackFetchBackend does not fall back on non-retryable errors', async ()
       return { url: 'https://example.com', title: '', content: '' }
     },
   }
-  const backend = new FallbackFetchBackend({
+  const backend = new FallbackFetchBackend([{
     name: 'primary',
     async fetch() {
       throw new FetchError('unauthorized', 401, false)
     },
-  }, secondary)
+  }, secondary])
 
   await assert.rejects(() => backend.fetch({ url: 'https://example.com' }), /unauthorized/)
   assert.equal(secondaryCalls, 0)
@@ -396,7 +395,7 @@ test('web_fetch uses an explicit provider without touching the fallback pair', a
   const ctx = new Context()
   try {
     await ctx.plugin(ToolRegistry)
-    await ctx.plugin(WebFetchService, { provider: 'deepseek', fallback: 'http' })
+    await ctx.plugin(WebFetchService, { provider: 'deepseek', fallbacks: ['http'] })
     await ctx.plugin(deepseekFetch, { apiKey: 'test-key', baseURL: primaryURL })
     await ctx.plugin(httpFetch)
     await ctx.plugin(webFetchTool)
@@ -621,5 +620,220 @@ test('web_fetch reports an anti-bot challenge page via the HTTP backend', async 
   } finally {
     await ctx.fiber.dispose()
     await close(server)
+  }
+})
+
+test('web_fetch tries the configured fallback chain in order', async () => {
+  const calls: string[] = []
+  const backend = (name: string, result: () => Promise<{ url: string; title: string; content: string }>) => ({
+    name,
+    async fetch() {
+      calls.push(name)
+      return result()
+    },
+  })
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(WebFetchService, {
+      provider: 'first',
+      fallbacks: ['second', 'third'],
+    })
+    ctx.webFetch.register(backend('first', async () => {
+      throw new FetchError('rate limited', 429, true)
+    }))
+    ctx.webFetch.register(backend('second', async () => {
+      throw new FetchError('upstream down', 503, true)
+    }))
+    ctx.webFetch.register(backend('third', async () => ({
+      url: 'https://example.com/final',
+      title: 'Third page',
+      content: 'third body',
+    })))
+
+    const result = await ctx.webFetch.fetch({ url: 'https://example.com' })
+    assert.equal(result.content, 'third body')
+    assert.deepEqual(calls, ['first', 'second', 'third'])
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('web_fetch stops the chain on a non-retryable error', async () => {
+  const calls: string[] = []
+  const ctx = new Context()
+  try {
+    await ctx.plugin(WebFetchService, {
+      provider: 'first',
+      fallbacks: ['second', 'http'],
+    })
+    ctx.webFetch.register({
+      name: 'first',
+      async fetch() {
+        calls.push('first')
+        throw new FetchError('not found', 404, false)
+      },
+    })
+    ctx.webFetch.register({
+      name: 'second',
+      async fetch() {
+        calls.push('second')
+        return { url: 'https://example.com', title: '', content: 'body' }
+      },
+    })
+    ctx.webFetch.register({
+      name: 'http',
+      async fetch() {
+        calls.push('http')
+        return { url: 'https://example.com', title: '', content: 'body' }
+      },
+    })
+
+    await assert.rejects(() => ctx.webFetch.fetch({ url: 'https://example.com' }), /not found/)
+    assert.deepEqual(calls, ['first'])
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('web_fetch treats empty DeepSeek content as retryable', async () => {
+  const empty = createServer((request, response) => {
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ title: 'Empty', content: '' }))
+    })
+  })
+  const emptyURL = await listen(empty)
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'deepseek', fallbacks: ['backup'] })
+    await ctx.plugin(deepseekFetch, { apiKey: 'deepseek-key', baseURL: emptyURL })
+    await ctx.plugin({
+      name: 'web-fetch-backup',
+      inject: ['webFetch'],
+      apply(pluginCtx: Context) {
+        pluginCtx.effect(() => pluginCtx.webFetch.register({
+          name: 'backup',
+          async fetch() {
+            return { url: 'https://example.com/article', title: 'Backup title', content: 'Backup body.' }
+          },
+        }), 'webfetch:backup')
+      },
+    })
+    await ctx.plugin(webFetchTool)
+
+    const output = await ctx.tools.execute(
+      'web_fetch',
+      JSON.stringify({ url: 'https://example.com/article', max_chars: 500 }),
+    )
+    assert.match(output, /Title: Backup title/)
+    assert.match(output, /Backup body\./)
+  } finally {
+    await ctx.fiber.dispose()
+    await close(empty)
+  }
+})
+
+test('web_fetch records provider outcomes in tool memory', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'crawler-fetch-mem-')), 'tool-memory.json')
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolMemoryService, { file })
+    await ctx.plugin(WebFetchService, { provider: 'good', fallbacks: ['bad'] })
+    ctx.webFetch.register({
+      name: 'good',
+      async fetch() {
+        return { url: 'https://en.wikipedia.org/wiki/AI', title: 'AI', content: 'page body' }
+      },
+    })
+    ctx.webFetch.register({
+      name: 'bad',
+      async fetch() {
+        throw new FetchError('boom', 500, true)
+      },
+    })
+
+    await ctx.webFetch.fetch({ url: 'https://en.wikipedia.org/wiki/AI' })
+
+    const rows = ctx.toolMemory.rows('web_fetch', 'wiki')
+    assert.deepEqual(rows.map((row) => row.option), ['good'])
+    assert.equal(rows[0]?.entry.calls, 1)
+    assert.equal(rows[0]?.entry.useful, 1)
+    assert.equal(ctx.toolMemory.rows('web_fetch', 'general').length, 0)
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(dirname(file), { recursive: true, force: true })
+  }
+})
+
+test('web_fetch reorders the chain from learned failures', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'crawler-fetch-mem-')), 'tool-memory.json')
+  const calls: string[] = []
+  try {
+    // Seed memory: the configured primary fails every time for "wiki".
+    const seed = new Context()
+    try {
+      await seed.plugin(ToolMemoryService, { file })
+      for (let index = 0; index < 5; index++) {
+        await seed.toolMemory.recordFailure('web_fetch', 'primary', 'wiki', 10)
+        await seed.toolMemory.record('web_fetch', 'secondary', 'wiki', { useful: true, latencyMs: 10 })
+      }
+    } finally {
+      await seed.fiber.dispose()
+    }
+
+    const ctx = new Context()
+    try {
+      await ctx.plugin(ToolMemoryService, { file })
+      await ctx.plugin(WebFetchService, { provider: 'primary', fallbacks: ['secondary'] })
+      ctx.webFetch.register({
+        name: 'primary',
+        async fetch() {
+          calls.push('primary')
+          throw new FetchError('boom', 500, true)
+        },
+      })
+      ctx.webFetch.register({
+        name: 'secondary',
+        async fetch() {
+          calls.push('secondary')
+          return { url: 'https://en.wikipedia.org/wiki/AI', title: 'AI', content: 'body' }
+        },
+      })
+
+      await ctx.webFetch.fetch({ url: 'https://en.wikipedia.org/wiki/AI' })
+      assert.deepEqual(calls, ['secondary'])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  } finally {
+    await rm(dirname(file), { recursive: true, force: true })
+  }
+})
+
+test('web_fetch treats empty content as not useful but still returns it', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'crawler-fetch-mem-')), 'tool-memory.json')
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolMemoryService, { file })
+    await ctx.plugin(WebFetchService, { provider: 'empty' })
+    ctx.webFetch.register({
+      name: 'empty',
+      async fetch() {
+        return { url: 'https://example.com', title: 'Title', content: '   ' }
+      },
+    })
+
+    const result = await ctx.webFetch.fetch({ url: 'https://example.com' })
+    assert.equal(result.title, 'Title')
+    const row = ctx.toolMemory.rows('web_fetch', 'general')[0]
+    assert.equal(row?.entry.calls, 1)
+    assert.equal(row?.entry.useful, 0)
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(dirname(file), { recursive: true, force: true })
   }
 })

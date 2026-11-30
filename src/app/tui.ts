@@ -17,6 +17,7 @@ import {
   type SelectListTheme,
 } from '@mariozechner/pi-tui'
 import type { AgentService } from '../core/agent/index.ts'
+import type { WebSearchService } from '../plugins/websearch/service.ts'
 
 const colorEnabled = process.env.NO_COLOR === undefined
 const ansi = (code: string, text: string): string => colorEnabled ? `\x1b[${code}m${text}\x1b[0m` : text
@@ -252,8 +253,23 @@ class StatusBar implements Component {
   }
 }
 
+/** Provider counters for one category, or every category when omitted. */
+function formatSearchStats(search: WebSearchService): string {
+  const categories = ['academic', 'news', 'code', 'product', 'general']
+  const lines: string[] = []
+  for (const category of categories) {
+    const rows = search.statsFor(category)
+    if (rows.length === 0) continue
+    const parts = rows.map(({ provider, calls, rate }) => {
+      return `${provider} ${Math.round(rate * 100)}% (${calls})`
+    })
+    lines.push(`  ${category.padEnd(9)} ${parts.join(' · ')}`)
+  }
+  return lines.length === 0 ? '  no calls recorded yet' : lines.join('\n')
+}
+
 /** Open the interactive chat UI and resolve when the user exits. */
-export async function runTui(agent: AgentService): Promise<void> {
+export async function runTui(agent: AgentService, search?: WebSearchService): Promise<void> {
   const conversation = agent.open()
   const terminal = new ProcessTerminal()
   const tui = new TUI(terminal)
@@ -313,6 +329,7 @@ export async function runTui(agent: AgentService): Promise<void> {
         return true
       case '/status':
         addText(`${bold('status')}  ${status.summary()}`)
+        if (search !== undefined) addText(`${bold('search stats')}\n${formatSearchStats(search)}`)
         return true
       case '/session':
         addText(`${bold('session')}  interactive  ·  ${agent.provider} / ${agent.model}  ·  ${displayPath(process.cwd())}`)
