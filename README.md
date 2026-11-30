@@ -15,12 +15,16 @@
   依赖关系。
 - [产品需求](docs/product-requirements.md)：第一版主题驱动研究的产品行为
   和验收边界。
-- [Web Search 设计](docs/websearch.md)：DeepSeek/Tavily 后端、插件结构和
-  fallback 策略。
-- [Web Fetch 设计](docs/web-fetch.md)：DeepSeek Fetch 与直接 HTTP 后端、
-  单页/批量抓取、分页提示和 fallback。
-- [Tavily 与 fallback](docs/tavily.md)：Tavily Search 接入、响应映射、错误
-  分类和自动切换规则。
+- [Web Search 设计](docs/websearch.md)：DeepSeek/Tavily/Serper 后端、插件结构
+  和质量自适应选择。
+- [Web Fetch 设计](docs/web-fetch.md)：DeepSeek Fetch、Tavily Extract、
+  Serper Scrape 与直接 HTTP 后端，单页/批量抓取、分页提示和 fallback。
+- [Web 工具扩展说明](docs/web-tools-extension.md)：Serper/Tavily 接入、
+  搜索质量评分与自适应 provider 排序、配置和验证边界。
+- [Tavily 后端](docs/tavily.md)：Tavily Search 与 Extract 的请求、响应映射和
+  错误分类。
+- [Serper 后端](docs/serper.md)：Serper Search 与 Scrape 的请求、响应映射和
+  可选启用方式。
 - [Preset 与插件管理](docs/preset.md)：preset 为什么不认识具体工具，以及
   Cordis fiber、插件挂载/卸载和代际管理机制。
 
@@ -30,16 +34,18 @@
 pnpm install
 cp .env.example .env     # 填入密钥
 pnpm build
-pnpm crawler "Cordis 的插件模型"   # 单次主题
-pnpm crawler --tui                # 交互式 TUI，Ctrl+D 退出
+npm link                 # 首次执行，注册全局 crawler 命令
+crawler                  # 在项目目录直接启动 TUI
+crawler "Cordis 的插件模型"   # 单次主题
 ```
 
 一次性任务可加 `--out` 保存报告：
 
 ```sh
-pnpm crawler "主题" --out data/runs/topic/report.md
+crawler "主题" --out data/runs/topic/report.md
 ```
 
+`crawler` 运行编译后的 `lib/main.js`，修改源码后需要重新 `pnpm build`。
 开发时用 `pnpm dev "<主题>"`（先编译，再用 tsx 直接运行源码）；不带主题
 时 `pnpm dev --tui` 进入交互式 TUI。
 
@@ -48,27 +54,34 @@ pnpm crawler "主题" --out data/runs/topic/report.md
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
 | `LLM_PROVIDER` | 否 | `deepseek`（默认）或 `seed` |
-| `DEEPSEEK_API_KEY` | 标准 preset 下是 | DeepSeek API 密钥；用于 LLM、搜索 fallback 和 `web_fetch` 主后端 |
+| `DEEPSEEK_API_KEY` | 标准 preset 下是 | DeepSeek API 密钥；用于 LLM、搜索和 `web_fetch` 主后端 |
 | `DEEPSEEK_BASE_URL` | 否 | 默认 `https://api.deepseek.com` |
 | `DEEPSEEK_MODEL` | 否 | 默认 `deepseek-flash` |
 | `SEED_API_KEY` | 使用 Seed 时是 | 火山方舟 API Key |
 | `SEED_BASE_URL` | 否 | 默认 `https://ark.cn-beijing.volces.com/api/v3` |
 | `SEED_MODEL` | 使用 Seed 时是 | Ark endpoint ID 或模型名 |
 | `PRESET_FILE` | 否 | 默认 `src/core/preset/standard.yml` |
-| `TAVILY_API_KEY` | 使用 Tavily 搜索时是 | Tavily API 密钥 |
+| `TAVILY_API_KEY` | 标准 preset 下是 | Tavily Search 与 Extract 密钥 |
 | `TAVILY_BASE_URL` | 否 | 默认 `https://api.tavily.com` |
+| `SERPER_API_KEY` | 否 | 配置后启用 Serper Search 与 Scrape；缺失时警告并跳过 |
+| `SERPER_BASE_URL` | 否 | 默认 `https://google.serper.dev` |
+| `SERPER_SCRAPE_BASE_URL` | 否 | 默认 `https://scrape.serper.dev` |
 
-`web_search` 是否加载、使用哪个搜索后端以及 fallback 顺序，由
-[src/core/preset/standard.yml](src/core/preset/standard.yml) 声明。当前标准 preset 使用 DeepSeek
-作为主搜索后端、Tavily 作为可重试错误的 fallback，因此两份搜索密钥都需要
-存在。模型也可在单次 `web_search` 调用中指定 `provider: tavily` 或
-`provider: deepseek`，显式选择会跳过 fallback。修改 preset 后需要重启 TUI；
+`web_search` 是否加载、注册哪些搜索后端以及初始优先级，由
+[src/core/preset/standard.yml](src/core/preset/standard.yml) 声明。当前标准 preset
+注册 DeepSeek、Tavily 和 Serper；`auto` 模式按最近一次检索质量动态排序，
+DeepSeek 和 Tavily 是初始前两名，质量不足或调用失败时继续尝试下一个 provider。
+Serper 缺少密钥时只警告并跳过，不影响启动。模型也可在单次 `web_search` 调用
+中显式指定 provider，显式选择会跳过质量排序。修改 preset 后需要重启 TUI；
 运行中的会话不会重新读取工具列表。
 
 `web_fetch` 同样由 preset 组合：当前使用 DeepSeek Fetch 作为主抓取后端，
-可重试错误时切到直接 HTTP 抓取。DeepSeek Fetch 与 DeepSeek Search 共用
-`DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`。模型可在单次调用中指定
-`provider: http` 或 `provider: deepseek`；显式选择会跳过 fallback。
+可重试错误时切到直接 HTTP 抓取；Tavily Extract 和 Serper Scrape 作为可显式
+选择的 provider。DeepSeek Fetch 与 DeepSeek Search 共用
+`DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`；Tavily Extract 复用
+`TAVILY_API_KEY`，Serper Scrape 复用 `SERPER_API_KEY`。模型可在单次调用中
+指定 `provider: http`、`tavily`、`serper` 或 `deepseek`；显式选择会跳过
+fallback。
 
 CLI 会自动读取工作目录下的 `.env`。
 
@@ -92,8 +105,8 @@ CLI 会自动读取工作目录下的 `.env`。
 | `src/core/tools` | `ctx.tools`：工具注册、声明投影和执行 | `packages/core/tools/src/index.ts` |
 | `src/core/preset` | `ctx.presets`：按 YAML 声明挂载/卸载插件，不识别具体工具 | `packages/preset/agent-preset-registry` |
 | `src/plugins/providers` | 具体 LLM provider 插件；DeepSeek、Seed | 自写 OpenAI-compatible 适配器 |
-| `src/plugins/websearch` | 搜索能力 seam、DeepSeek/Tavily provider 和 `web_search` 工具 | 参考 DeepSeek Search 与 Tavily API |
-| `src/plugins/web-fetch` | 抓取能力 seam、DeepSeek Fetch/HTTP provider 和 `web_fetch`/`web_fetch_many` 工具 | 参考 DeepSeek Fetch API |
+| `src/plugins/websearch` | 搜索能力 seam、DeepSeek/Tavily/Serper provider 和 `web_search` 工具 | 参考 DeepSeek Search、Tavily 与 Serper API |
+| `src/plugins/web-fetch` | 抓取能力 seam、DeepSeek Fetch/Tavily Extract/Serper Scrape/HTTP provider 和 `web_fetch`/`web_fetch_many` 工具 | 参考 DeepSeek、Tavily、Serper API |
 | `src/tools` | 其余简单工具插件（`read_file`）；服务商调用留在插件内部 | 上游具体的工具包，不在 core |
 | `src/main.ts` | 宿主组合根：加载 Core 服务、mount preset、分发 CLI/TUI | 上游宿主/入口的组合方式 |
 
@@ -115,7 +128,8 @@ agent-crawler/
 │   ├── module-dependencies.md     # 模块依赖图：import 与运行时调用关系
 │   ├── preset.md                  # Preset、YAML 与插件生命周期
 │   ├── product-requirements.md    # 产品需求与验收边界
-│   ├── tavily.md                  # Tavily provider 与 fallback
+│   ├── tavily.md                  # Tavily Search / Extract
+│   ├── serper.md                  # Serper Search / Scrape
 │   ├── web-fetch.md               # web_fetch 能力设计
 │   └── websearch.md               # web_search 能力设计
 ├── src/
@@ -173,13 +187,13 @@ agent-crawler/
 │   │   │   └── seed/index.ts      # Seed (Doubao) provider
 │   │   ├── websearch/
 │   │   │   ├── README.md          # websearch 插件说明
-│   │   │   ├── service.ts         # ctx.webSearch：provider 注册与选择
+│   │   │   ├── service.ts         # ctx.webSearch：provider 注册与质量排序
 │   │   │   ├── tool.ts            # 注册 web_search
 │   │   │   ├── types.ts           # SearchBackend / SearchError 等接口
-│   │   │   ├── fallback.ts        # 可重试错误时切换后端
 │   │   │   └── backends/
 │   │   │       ├── deepseek.ts    # DeepSeek Search provider
-│   │   │       └── tavily.ts      # Tavily Search provider
+│   │   │       ├── tavily.ts      # Tavily Search provider
+│   │   │       └── serper.ts      # Serper Search provider
 │   │   └── web-fetch/
 │   │       ├── README.md          # web-fetch 插件说明
 │   │       ├── service.ts         # ctx.webFetch：provider 注册与选择
@@ -188,7 +202,9 @@ agent-crawler/
 │   │       ├── fallback.ts        # 可重试错误时切换后端
 │   │       ├── http.ts            # 通用直连 HTTP 抓取 provider
 │   │       └── backends/
-│   │           └── deepseek.ts    # DeepSeek Fetch provider
+│   │           ├── deepseek.ts    # DeepSeek Fetch provider
+│   │           ├── tavily.ts      # Tavily Extract provider
+│   │           └── serper.ts      # Serper Scrape provider
 │   └── tools/
 │       ├── read-file.ts           # read_file：工作区内的分段读取
 │       └── README.md              # 具体工具插件说明
@@ -196,7 +212,7 @@ agent-crawler/
 │   ├── agent-loop.test.ts         # mock 适配器验证最小闭环
 │   ├── preset.test.ts             # YAML preset 与 mount/unmount
 │   ├── provider.test.ts           # Seed provider 本地响应测试
-│   ├── websearch.test.ts          # DeepSeek/Tavily 搜索与 fallback 测试
+│   ├── websearch.test.ts          # 搜索 provider、质量排序与工具测试
 │   └── web-fetch.test.ts          # web_fetch / web_fetch_many 的本地测试
 ├── lib/                           # tsc 生成目录（ignored）
 └── node_modules/                  # pnpm 依赖目录（ignored）
@@ -223,11 +239,12 @@ pnpm test
   同一 session 中保留上一轮问答；
 - `test/preset.test.ts`：验证 YAML preset 解析，以及 mount/unmount 对工具注册的影响；
 - `test/provider.test.ts`：通过本地 OpenAI-compatible 响应验证 Seed provider 映射；
-- `test/websearch.test.ts`：通过本地 HTTP 服务验证 DeepSeek/Tavily 请求、
-  结果映射，以及可重试错误的 fallback 行为；
-- `test/web-fetch.test.ts`：通过本地 HTTP 服务验证 DeepSeek Fetch 请求/响应、
-  可重试错误的 fallback、显式 provider 选择、HTML 标题/正文/分页链接提取、
-  `web_fetch_many` 批量过滤与逐 URL 错误、反爬挑战页识别和 URL 校验。
+- `test/websearch.test.ts`：通过本地 HTTP 服务验证 DeepSeek/Tavily/Serper 请求、
+  结果映射、显式 provider，以及按历史质量切换 provider；
+- `test/web-fetch.test.ts`：通过本地 HTTP 服务验证 DeepSeek Fetch、Tavily
+  Extract、Serper Scrape 请求/响应、可重试错误的 fallback、显式 provider 选择、
+  HTML 标题/正文/分页链接提取、`web_fetch_many` 批量过滤与逐 URL 错误、反爬
+  挑战页识别和 URL 校验。
 
 ## 工作流程
 
@@ -262,11 +279,14 @@ pnpm test
 - 没有持久化和自动 LLM provider 路由；LLM provider 由 `LLM_PROVIDER`
   固定选择，每次运行创建并释放一个新 session。YAML preset 只支持启动时
   组合插件，不做运行时热切换。
-- 搜索工具和 provider 由 preset YAML 组合；当前标准 preset 使用 DeepSeek
-  主搜索、Tavily fallback，fallback 只在可重试错误时切换一次。
-- `web_fetch` 的 provider 同样由 preset 组合；当前使用 DeepSeek Fetch
-  主抓取、直接 HTTP fallback，切换规则与搜索一致。工具调用可用 `provider`
-  覆盖默认选择；需要分页链接或保留年份等 HTML 文本时选 `http`。
+- 搜索工具和 provider 由 preset YAML 组合；当前标准 preset 注册 DeepSeek、
+  Tavily 和 Serper。`auto` 按每个 provider 的近期结果质量排序，初始首选
+  DeepSeek、次选 Tavily；质量不足或调用失败时继续尝试下一个，显式 `provider`
+  则跳过排序。质量分数只保存在当前进程内，重启后重置。
+- `web_fetch` 的 provider 同样由 preset 组合；当前使用 DeepSeek Fetch 主抓取、
+  直接 HTTP fallback，Tavily Extract 和 Serper Scrape 可按需显式选择。需要
+  分页链接或保留年份等 HTML 文本时选 `http`。Serper 缺少密钥时搜索和抓取
+  provider 都会警告并跳过。
 - `web_fetch_many` 复用同一组 provider，只负责批量循环、逐 URL 错误隔离和
   可选的按行过滤；它不自动跟随分页，也不做队列、去重或调度。分页由模型
   读取 `Next page` / `Last page` 后自行组织下一批 URL。

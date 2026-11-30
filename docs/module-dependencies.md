@@ -22,8 +22,11 @@ src/core/preset/standard.yml → 声明插件组合
   web-search-service → ctx.webSearch
   web-search-tavily  → 向 ctx.webSearch 注册 Tavily provider
   web-search-deepseek→ 向 ctx.webSearch 注册 DeepSeek provider
+  web-search-serper  → 向 ctx.webSearch 注册可选 Serper provider
   web-fetch-service  → ctx.webFetch
   web-fetch-deepseek → 向 ctx.webFetch 注册 DeepSeek Fetch provider
+  web-fetch-tavily   → 向 ctx.webFetch 注册 Tavily Extract provider
+  web-fetch-serper   → 向 ctx.webFetch 注册可选 Serper Scrape provider
   web-fetch-http     → 向 ctx.webFetch 注册直接 HTTP provider
   tool-web-search    → 向 ctx.tools 注册 web_search
   tool-web-fetch     → 向 ctx.tools 注册 web_fetch / web_fetch_many
@@ -60,10 +63,10 @@ src/app/preset-resolver.ts
 ├── @deepseek-ai/cordis                  （Plugin 类型）
 ├── src/plugins/websearch/service.ts
 ├── src/plugins/websearch/tool.ts
-├── src/plugins/websearch/backends/{deepseek,tavily}.ts
+├── src/plugins/websearch/backends/{deepseek,tavily,serper}.ts
 ├── src/plugins/web-fetch/service.ts
 ├── src/plugins/web-fetch/tool.ts
-├── src/plugins/web-fetch/backends/deepseek.ts
+├── src/plugins/web-fetch/backends/{deepseek,tavily,serper}.ts
 ├── src/plugins/web-fetch/http.ts
 └── src/tools/read-file.ts
 
@@ -101,7 +104,6 @@ src/plugins/providers/{deepseek,seed}/index.ts
 
 src/plugins/websearch/service.ts
 ├── @deepseek-ai/cordis                  （Service / Context 类型）
-├── ./fallback.ts
 └── ./types.ts                           （SearchBackend / SearchError）
 
 src/plugins/websearch/tool.ts
@@ -118,8 +120,10 @@ src/plugins/websearch/backends/tavily.ts
 ├── ./types.ts
 └── fetch                                （/search）
 
-src/plugins/websearch/fallback.ts
-└── ./types.ts                           （SearchBackend / SearchError）
+src/plugins/websearch/backends/serper.ts
+├── @deepseek-ai/cordis                  （Context 类型）
+├── ./types.ts
+└── fetch                                （/search）
 
 src/plugins/web-fetch/service.ts
 ├── @deepseek-ai/cordis                  （Service / Context 类型）
@@ -133,6 +137,16 @@ src/plugins/web-fetch/backends/deepseek.ts
 ├── @deepseek-ai/cordis                  （Context 类型）
 ├── ./types.ts
 └── fetch                                （/v1/tools/fetch）
+
+src/plugins/web-fetch/backends/tavily.ts
+├── @deepseek-ai/cordis                  （Context 类型）
+├── ./types.ts
+└── fetch                                （/extract）
+
+src/plugins/web-fetch/backends/serper.ts
+├── @deepseek-ai/cordis                  （Context 类型）
+├── ./types.ts
+└── fetch                                （scrape endpoint）
 
 src/plugins/web-fetch/http.ts
 ├── @deepseek-ai/cordis                  （Context 类型）
@@ -214,10 +228,10 @@ src/main.ts
 ├── loadPresetFile('src/core/preset/standard.yml')
 └── ctx.presets.mount(definition, resolvePresetPlugin)
     ├── ctx.root.plugin(WebSearchService)
-    ├── ctx.root.plugin(deepseek/tavily search provider)
+    ├── ctx.root.plugin(deepseek/tavily/serper search provider)
     ├── ctx.root.plugin(tool-web-search)
     ├── ctx.root.plugin(WebFetchService)
-    ├── ctx.root.plugin(DeepSeek/HTTP fetch provider)
+    ├── ctx.root.plugin(DeepSeek/Tavily/Serper/HTTP fetch provider)
     ├── ctx.root.plugin(tool-web-fetch)
     └── ctx.root.plugin(read-file)
 
@@ -229,6 +243,12 @@ src/plugins/websearch/tool.apply(...)
 
 src/plugins/web-fetch/backends/deepseek.ts.apply(...)
 └── ctx.webFetch.register(deepseek)
+
+src/plugins/web-fetch/backends/tavily.ts.apply(...)
+└── ctx.webFetch.register(tavily)
+
+src/plugins/web-fetch/backends/serper.ts.apply(...)
+└── ctx.webFetch.register(serper)（缺少 key 时跳过）
 
 src/plugins/web-fetch/http.ts.apply(...)
 └── ctx.webFetch.register(http)
@@ -254,11 +274,11 @@ src/tools/*.apply(...)
 - `ctx.llm` 只认 provider-neutral 消息和 `LlmAdapter`；DeepSeek/Seed wire
   格式留在 provider 插件内。
 - `ctx.tools` 不 import 具体工具或服务商；工具通过插件注册。
-- `websearch` 通过 `SearchBackend` 组合 DeepSeek、Tavily 和 fallback；
-  `core/preset` 和工具层不感知具体搜索服务商。
-- `webfetch` 通过 `FetchBackend` 组合 DeepSeek Fetch、直接 HTTP 和 fallback；
-  工具层提供单页 `web_fetch` 和批量 `web_fetch_many`，`core/preset` 和工具层
-  不感知具体抓取服务商。
+- `websearch` 通过 `SearchBackend` 组合 DeepSeek、Tavily、Serper，并按历史
+  结果质量排序；`core/preset` 和工具层不感知具体搜索服务商。
+- `webfetch` 通过 `FetchBackend` 组合 DeepSeek Fetch、Tavily Extract、Serper
+  Scrape、直接 HTTP 和 fallback；工具层提供单页 `web_fetch` 和批量
+  `web_fetch_many`，`core/preset` 和工具层不感知具体抓取服务商。
 - `ctx.systemPrompt` 是叶子服务，不 import 其他本项目模块。
 - `src/main.ts` 是宿主组合根；具体能力插件由 `src/core/preset/standard.yml` 和
   `src/app/preset-resolver.ts` 决定，`main.ts` 不再直接 import 它们。

@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { FetchError } from '../types.ts'
+import { FetchError, parseFetchUrl } from '../types.ts'
 import type { FetchBackend, FetchRequest, FetchResult } from '../types.ts'
 
 /** Configuration for the DeepSeek Fetch backend. */
@@ -23,26 +23,6 @@ function stringOf(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-/** Validate the URL constraints documented for POST /v1/tools/fetch. */
-function parseTarget(raw: string): URL {
-  let url: URL
-  try {
-    url = new URL(raw)
-  } catch {
-    throw new FetchError(`invalid URL: ${raw}`, undefined, false)
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new FetchError(`unsupported URL protocol: ${url.protocol}`, undefined, false)
-  }
-  if (url.username !== '' || url.password !== '') {
-    throw new FetchError('URL must not contain credentials', undefined, false)
-  }
-  if (url.toString().length > 8192) {
-    throw new FetchError('URL must contain at most 8192 characters', undefined, false)
-  }
-  return url
-}
-
 /** DeepSeek Fetch backend: POST /v1/tools/fetch. */
 export class DeepSeekFetchBackend implements FetchBackend {
   readonly name = 'deepseek'
@@ -56,7 +36,7 @@ export class DeepSeekFetchBackend implements FetchBackend {
 
   async fetch(request: FetchRequest): Promise<FetchResult> {
     if (!this.apiKey) throw new FetchError('DEEPSEEK_API_KEY is not set', undefined, false)
-    const target = parseTarget(request.url)
+    const target = parseFetchUrl(request.url)
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/v1/tools/fetch`
     const timeout = AbortSignal.timeout(30_000)

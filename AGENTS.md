@@ -27,7 +27,7 @@
 
 - **插件优先，不造框架。** 新能力以 Cordis 插件接入；清理逻辑使用
   `ctx.effect()`。
-- **工具自己管理服务商。** Agent 只依赖 `ctx.tools`；Tavily、HTTP 客户端
+- **工具自己管理服务商。** Agent 只依赖 `ctx.tools`；Tavily、Serper、HTTP 客户端
   等具体实现留在对应工具插件内。
 - **组合声明和实现分离。** `main.ts` 加载宿主服务；能力插件由
   `src/core/preset/standard.yml` 声明，`src/app/preset-resolver.ts` 负责模块映射。
@@ -48,7 +48,7 @@ pnpm install
 pnpm build
 pnpm typecheck
 pnpm dev "<topic>"
-pnpm crawler "<topic>"
+crawler "<topic>"      # 编译后运行；首次执行 npm link 注册全局命令
 pnpm test
 ```
 
@@ -58,10 +58,11 @@ pnpm test
 preset loader/resolver 和一次性任务输出；`src/core` 放 scope、session、
 support、Agent、turn loop、LLM 协议/客户端、system prompt、工具注册表和通用
 preset registry；`src/plugins/providers` 放具体模型 provider；
-`src/plugins/websearch` 放搜索 seam、provider 和 `web_search` 工具；
-`src/plugins/web-fetch` 放抓取 seam、DeepSeek/HTTP provider 和
-`web_fetch` / `web_fetch_many` 工具；`src/tools` 放其余具体工具插件
+`src/plugins/websearch` 放搜索 seam、DeepSeek/Tavily/Serper provider 和
+`web_search` 工具；`src/plugins/web-fetch` 放抓取 seam、DeepSeek Fetch/Tavily
+Extract/Serper Scrape/HTTP provider 和 `web_fetch` / `web_fetch_many` 工具；
+`src/tools` 放其余具体工具插件
 （`read-file`）；
 `src/core/preset/standard.yml` 放 YAML 插件组合；`docs/` 放 Cordis 教程、
-preset、模块依赖图和产品需求。
+preset、模块依赖图、产品需求和 Web Search/Fetch 设计说明。
 根目录 `test/` 放 Agent Loop、preset、provider、websearch 和 web-fetch 测试。

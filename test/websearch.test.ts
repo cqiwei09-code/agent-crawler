@@ -4,12 +4,10 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolRegistry } from '../src/core/tools/registry.ts'
 import * as deepseekSearch from '../src/plugins/websearch/backends/deepseek.ts'
+import * as serperSearch from '../src/plugins/websearch/backends/serper.ts'
 import * as tavilySearch from '../src/plugins/websearch/backends/tavily.ts'
-import { FallbackSearchBackend } from '../src/plugins/websearch/fallback.ts'
 import { WebSearchService } from '../src/plugins/websearch/service.ts'
 import * as webSearchTool from '../src/plugins/websearch/tool.ts'
-import { SearchError } from '../src/plugins/websearch/types.ts'
-import type { SearchBackend } from '../src/plugins/websearch/types.ts'
 
 test('web_search maps DeepSeek Search results and request fields', async () => {
   let body: Record<string, unknown> | undefined
@@ -136,6 +134,65 @@ test('web_search maps Tavily Search results and request fields', async () => {
     assert.match(output, /URL: https:\/\/example\.com\/tavily/)
     assert.match(output, /Date: 2026-06-02/)
     assert.match(output, /Summary: Tavily snippet/)
+  } finally {
+    await ctx.fiber.dispose()
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()))
+    })
+  }
+})
+
+test('web_search maps Serper Search results and request fields', async () => {
+  let body: Record<string, unknown> | undefined
+  let apiKey: string | undefined
+  let path: string | undefined
+
+  const server = createServer((request, response) => {
+    apiKey = request.headers['x-api-key'] as string | undefined
+    path = request.url
+    let raw = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk: string) => { raw += chunk })
+    request.on('end', () => {
+      body = JSON.parse(raw) as Record<string, unknown>
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({
+        organic: [{
+          title: 'Serper result',
+          link: 'https://example.com/serper',
+          snippet: 'Serper snippet',
+          date: '2026-06-03',
+        }],
+      }))
+    })
+  })
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('test server has no port')
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebSearchService, { provider: 'serper' })
+    await ctx.plugin(serperSearch, {
+      apiKey: 'serper-key',
+      baseURL: `http://127.0.0.1:${address.port}`,
+    })
+    await ctx.plugin(webSearchTool)
+
+    const output = await ctx.tools.execute(
+      'web_search',
+      JSON.stringify({ query: 'AI Agent', count: 5 }),
+    )
+
+    assert.equal(apiKey, 'serper-key')
+    assert.equal(path, '/search')
+    assert.deepEqual(body, { q: 'AI Agent', num: 5 })
+    assert.match(output, /1\. Serper result/)
+    assert.match(output, /URL: https:\/\/example\.com\/serper/)
+    assert.match(output, /Date: 2026-06-03/)
+    assert.match(output, /Summary: Serper snippet/)
   } finally {
     await ctx.fiber.dispose()
     await new Promise<void>((resolve, reject) => {
@@ -302,22 +359,52 @@ test('web_search rejects an unknown provider and exposes providers in the schema
   }
 })
 
-test('FallbackSearchBackend does not fall back on non-retryable errors', async () => {
-  let secondaryCalls = 0
-  const secondary: SearchBackend = {
-    name: 'secondary',
+test('web_search ranks providers by observed result quality', async () => {
+  let poorCalls = 0
+  let richCalls = 0
+
+  const poor = {
+    name: 'poor',
     async search() {
-      secondaryCalls++
-      return []
+      poorCalls++
+      return [{
+        title: 'AI Agent link',
+        url: 'https://one.example/result',
+        snippet: 'AI Agent',
+        summary: 'AI Agent',
+      }]
     },
   }
-  const backend = new FallbackSearchBackend({
-    name: 'primary',
+  const rich = {
+    name: 'rich',
     async search() {
-      throw new SearchError('unauthorized', 401, false)
+      richCalls++
+      return Array.from({ length: 5 }, (_, index) => ({
+        title: `AI Agent result ${index}`,
+        url: `https://site${index}.example/result`,
+        snippet: 'Detailed AI Agent result. '.repeat(10),
+        summary: 'Detailed AI Agent result. '.repeat(10),
+      }))
     },
-  }, secondary)
+  }
 
-  await assert.rejects(() => backend.search({ query: 'AI Agent' }), /unauthorized/)
-  assert.equal(secondaryCalls, 0)
+  const ctx = new Context()
+  try {
+    await ctx.plugin(WebSearchService, { provider: 'poor', fallback: 'rich' })
+    ctx.webSearch.register(poor)
+    ctx.webSearch.register(rich)
+
+    const first = await ctx.webSearch.search({ query: 'AI Agent', count: 10 })
+    assert.equal(first.length, 5)
+    assert.match(first[0]?.url ?? '', /site0\.example/)
+    assert.equal(poorCalls, 1)
+    assert.equal(richCalls, 1)
+
+    const second = await ctx.webSearch.search({ query: 'AI Agent', count: 10 })
+    assert.equal(second.length, 5)
+    assert.equal(poorCalls, 1)
+    assert.equal(richCalls, 2)
+  } finally {
+    await ctx.fiber.dispose()
+  }
 })

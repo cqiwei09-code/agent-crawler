@@ -5,6 +5,8 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolRegistry } from '../src/core/tools/registry.ts'
 import * as deepseekFetch from '../src/plugins/web-fetch/backends/deepseek.ts'
+import * as serperFetch from '../src/plugins/web-fetch/backends/serper.ts'
+import * as tavilyFetch from '../src/plugins/web-fetch/backends/tavily.ts'
 import * as httpFetch from '../src/plugins/web-fetch/http.ts'
 import { FallbackFetchBackend } from '../src/plugins/web-fetch/fallback.ts'
 import { WebFetchService } from '../src/plugins/web-fetch/service.ts'
@@ -68,6 +70,154 @@ test('web_fetch maps DeepSeek Fetch requests and truncates the content', async (
     assert.match(output, /Title: DeepSeek 页面/)
     assert.match(output, /# 标题/)
     assert.match(output, /\[text truncated at 500 chars\]/)
+  } finally {
+    await ctx.fiber.dispose()
+    await close(server)
+  }
+})
+
+test('web_fetch maps Tavily Extract requests and content', async () => {
+  let authorization: string | undefined
+  let path: string | undefined
+  let body: Record<string, unknown> | undefined
+
+  const server = createServer((request, response) => {
+    authorization = request.headers.authorization
+    path = request.url
+    let raw = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk: string) => { raw += chunk })
+    request.on('end', () => {
+      body = JSON.parse(raw) as Record<string, unknown>
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({
+        results: [{
+          url: 'https://example.com/article',
+          raw_content: '## Contents\n\n# Tavily page\n\n正文内容。',
+        }],
+        failed_results: [],
+      }))
+    })
+  })
+  const baseURL = await listen(server)
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'tavily' })
+    await ctx.plugin(tavilyFetch, { apiKey: 'tavily-key', baseURL })
+    await ctx.plugin(webFetchTool)
+
+    const output = await ctx.tools.execute(
+      'web_fetch',
+      JSON.stringify({ url: 'https://example.com/article', max_chars: 500 }),
+    )
+
+    assert.equal(authorization, 'Bearer tavily-key')
+    assert.equal(path, '/extract')
+    assert.deepEqual(body, {
+      urls: 'https://example.com/article',
+      extract_depth: 'basic',
+      include_images: false,
+    })
+    assert.match(output, /Title: Tavily page/)
+    assert.match(output, /正文内容。/)
+  } finally {
+    await ctx.fiber.dispose()
+    await close(server)
+  }
+})
+
+test('web_fetch falls back to HTTP when Tavily Extract fails per URL', async () => {
+  let tavilyCalls = 0
+  let httpCalls = 0
+
+  const tavily = createServer((request, response) => {
+    tavilyCalls++
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({
+        results: [],
+        failed_results: [{ url: 'https://example.com/page', error: 'Failed to retrieve content' }],
+      }))
+    })
+  })
+  const http = createServer((_request, response) => {
+    httpCalls++
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    response.end('<html><head><title>HTTP fallback</title></head><body><p>Fallback body.</p></body></html>')
+  })
+  const tavilyURL = await listen(tavily)
+  const httpURL = await listen(http)
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'tavily', fallback: 'http' })
+    await ctx.plugin(tavilyFetch, { apiKey: 'tavily-key', baseURL: tavilyURL })
+    await ctx.plugin(httpFetch)
+    await ctx.plugin(webFetchTool)
+
+    const output = await ctx.tools.execute(
+      'web_fetch',
+      JSON.stringify({ url: `${httpURL}/page`, max_chars: 500 }),
+    )
+
+    assert.match(output, /Title: HTTP fallback/)
+    assert.match(output, /Fallback body\./)
+    assert.equal(tavilyCalls, 1)
+    assert.equal(httpCalls, 1)
+  } finally {
+    await ctx.fiber.dispose()
+    await Promise.all([close(tavily), close(http)])
+  }
+})
+
+test('web_fetch maps Serper Scrape requests and content', async () => {
+  let apiKey: string | undefined
+  let path: string | undefined
+  let body: Record<string, unknown> | undefined
+
+  const server = createServer((request, response) => {
+    apiKey = request.headers['x-api-key'] as string | undefined
+    path = request.url
+    let raw = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk: string) => { raw += chunk })
+    request.on('end', () => {
+      body = JSON.parse(raw) as Record<string, unknown>
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({
+        markdown: '# Serper page\n\n抓取正文。',
+        text: 'plain fallback',
+        metadata: {
+          title: 'Serper title',
+          url: 'https://example.com/final',
+        },
+      }))
+    })
+  })
+  const baseURL = await listen(server)
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'serper' })
+    await ctx.plugin(serperFetch, { apiKey: 'serper-key', baseURL })
+    await ctx.plugin(webFetchTool)
+
+    const output = await ctx.tools.execute(
+      'web_fetch',
+      JSON.stringify({ url: 'https://example.com/article', max_chars: 500 }),
+    )
+
+    assert.equal(apiKey, 'serper-key')
+    assert.equal(path, '/')
+    assert.deepEqual(body, { url: 'https://example.com/article', includeMarkdown: true })
+    assert.match(output, /URL: https:\/\/example\.com\/final/)
+    assert.match(output, /Title: Serper title/)
+    assert.match(output, /抓取正文。/)
   } finally {
     await ctx.fiber.dispose()
     await close(server)

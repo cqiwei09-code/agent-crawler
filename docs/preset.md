@@ -43,13 +43,13 @@ src/app/
 └── tui.ts            # 只依赖 AgentService
 
 src/plugins/websearch/
-├── service.ts        # ctx.webSearch：provider 注册与选择
+├── service.ts        # ctx.webSearch：provider 注册、质量排序与选择
 ├── tool.ts           # 注册 web_search
 ├── types.ts          # SearchBackend / SearchResult / SearchError
-├── fallback.ts       # 可重试错误的 fallback
 └── backends/
     ├── deepseek.ts   # DeepSeek provider 插件
-    └── tavily.ts     # Tavily provider 插件
+    ├── tavily.ts     # Tavily provider 插件
+    └── serper.ts     # Serper provider 插件
 
 src/plugins/web-fetch/
 ├── service.ts        # ctx.webFetch：provider 注册与选择
@@ -58,7 +58,9 @@ src/plugins/web-fetch/
 ├── fallback.ts       # 可重试错误的 fallback
 ├── http.ts           # 通用直连 HTTP provider 插件
 └── backends/
-    └── deepseek.ts   # DeepSeek Fetch provider 插件
+    ├── deepseek.ts   # DeepSeek Fetch provider 插件
+    ├── tavily.ts     # Tavily Extract provider 插件
+    └── serper.ts     # Serper Scrape provider 插件
 ```
 
 `src/core/tools`、`src/core/agent-loop`、`src/core/llm` 等现有 Core 文件没有修改。
@@ -89,6 +91,12 @@ plugins:
       apiKeyEnv: DEEPSEEK_API_KEY
       baseURLEnv: DEEPSEEK_BASE_URL
 
+  - id: web-search-serper
+    name: web-search-serper
+    config:
+      apiKeyEnv: SERPER_API_KEY
+      baseURLEnv: SERPER_BASE_URL
+
   - id: web-fetch-service
     name: web-fetch-service
     config:
@@ -100,6 +108,18 @@ plugins:
     config:
       apiKeyEnv: DEEPSEEK_API_KEY
       baseURLEnv: DEEPSEEK_BASE_URL
+
+  - id: web-fetch-tavily
+    name: web-fetch-tavily
+    config:
+      apiKeyEnv: TAVILY_API_KEY
+      baseURLEnv: TAVILY_BASE_URL
+
+  - id: web-fetch-serper
+    name: web-fetch-serper
+    config:
+      apiKeyEnv: SERPER_API_KEY
+      baseURLEnv: SERPER_SCRAPE_BASE_URL
 
   - id: web-fetch-http
     name: web-fetch-http
@@ -198,8 +218,11 @@ const modules = {
   'web-search-service': ...,
   'web-search-deepseek': ...,
   'web-search-tavily': ...,
+  'web-search-serper': ...,
   'web-fetch-service': ...,
   'web-fetch-deepseek': ...,
+  'web-fetch-tavily': ...,
+  'web-fetch-serper': ...,
   'web-fetch-http': ...,
   'tool-web-search': ...,
   'tool-web-fetch': ...,
@@ -348,8 +371,11 @@ TUI 只负责显示工具调用行，不需要知道搜索后端。
 - `web-search-service`
 - `web-search-tavily`
 - `web-search-deepseek`
+- `web-search-serper`
 - `web-fetch-service`
 - `web-fetch-deepseek`
+- `web-fetch-tavily`
+- `web-fetch-serper`
 - `web-fetch-http`
 - `tool-web-search`
 - `tool-web-fetch`
@@ -364,14 +390,16 @@ web_search, web_fetch, web_fetch_many, read_file
 `ctx.webSearch.list()` 包含：
 
 ```text
-tavily, deepseek
+tavily, deepseek, serper
 ```
 
 `ctx.webFetch.list()` 包含：
 
 ```text
-deepseek, http
+deepseek, tavily, serper, http
 ```
+
+Serper 缺少 `SERPER_API_KEY` 时不会注册，以上两个列表会自动少掉 `serper`。
 
 当前 `web-search-service` 配置：
 
@@ -389,10 +417,9 @@ fallback: http
 
 所以：
 
-- 搜索优先走 DeepSeek，只有可重试错误才切到 Tavily；
+- 搜索初始首选 DeepSeek、次选 Tavily，之后 `auto` 按历史结果质量排序；
 - 抓取优先走 DeepSeek Fetch，只有可重试错误才切到直接 HTTP；
-- provider 配置分别从 `TAVILY_API_KEY` / `DEEPSEEK_API_KEY` 环境变量读取密钥；
-  HTTP 抓取不需要密钥。
+- provider 配置分别从对应环境变量读取密钥；HTTP 抓取不需要密钥。
 
 ## 12. 如何禁用插件
 
@@ -406,8 +433,8 @@ fallback: http
 
 这样 `tool-web-search` 不会被加载，`ctx.tools` 里不会有 `web_search`。
 
-注意：如果只禁用 `tool-web-search`，`web-search-service` 和两个 provider 仍会加载。  
-如果要完整移除搜索能力，需要同时禁用：
+注意：如果只禁用 `tool-web-search`，`web-search-service` 和已注册的 provider
+仍会加载。如果要完整移除搜索能力，需要同时禁用：
 
 ```yaml
 - id: web-search-service
@@ -416,15 +443,17 @@ fallback: http
   disabled: true
 - id: web-search-deepseek
   disabled: true
+- id: web-search-serper
+  disabled: true
 - id: tool-web-search
   disabled: true
 ```
 
 后续可以增加 group 或 bundle，把这一组作为一个整体启停。
 
-`web_fetch` 同理：`web-fetch-service`、`web-fetch-deepseek`、`web-fetch-http`
-和 `tool-web-fetch` 是一组；只禁用 `tool-web-fetch` 会同时移除 `web_fetch`
-和 `web_fetch_many`。
+`web_fetch` 同理：`web-fetch-service`、`web-fetch-deepseek`、
+`web-fetch-tavily`、`web-fetch-serper`、`web-fetch-http` 和 `tool-web-fetch`
+是一组；只禁用 `tool-web-fetch` 会同时移除 `web_fetch` 和 `web_fetch_many`。
 
 ## 13. 当前限制
 
@@ -466,14 +495,13 @@ fallback: http
 
 `test/websearch.test.ts` 覆盖：
 
-- DeepSeek / Tavily provider 请求和结果映射；
-- fallback；
-- 不可重试错误不触发 fallback；
-- 显式 provider 跳过 fallback，未知 provider 被拒绝。
+- DeepSeek / Tavily / Serper provider 请求和结果映射；
+- 按历史质量切换 provider；
+- 显式 provider 跳过排序，未知 provider 被拒绝。
 
 `test/web-fetch.test.ts` 覆盖：
 
-- DeepSeek Fetch provider 请求和结果映射；
+- DeepSeek Fetch、Tavily Extract、Serper Scrape provider 请求和结果映射；
 - DeepSeek 可重试错误切到 HTTP provider；
 - 不可重试错误不触发 fallback；
 - 显式 provider 跳过 fallback；
@@ -491,7 +519,8 @@ fallback: http
 | `dsh-tool-web` | `src/plugins/websearch/tool.ts` + `src/plugins/web-fetch/tool.ts` |
 | `ctx.web` | `ctx.webSearch` + `ctx.webFetch` |
 | `dsh-web-search-deepseek` | `src/plugins/websearch/backends/deepseek.ts` |
-| `dsh-web-search-deepseek` 的替代后端 | `src/plugins/websearch/backends/tavily.ts` |
+| `dsh-web-search-deepseek` 的替代后端 | `backends/tavily.ts`、`backends/serper.ts` |
+| 抓取 provider | `web-fetch/backends/{deepseek,tavily,serper}.ts`、`http.ts` |
 
 本项目的版本更小：
 

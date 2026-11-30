@@ -1,119 +1,55 @@
-# Tavily 后端与搜索 fallback
+# Tavily 后端（Search 与 Extract）
 
-> 当前状态：已实现。Tavily 是 `ctx.webSearch` 的一个 provider；
-> provider 选择和 fallback 由 [src/core/preset/standard.yml](../src/core/preset/standard.yml)
-> 声明，仅在可重试错误时切换。
+> 当前状态：已实现。Tavily 同时接入 `ctx.webSearch` 和 `ctx.webFetch`：
+> `web-search-tavily` 提供搜索，`web-fetch-tavily` 提供正文提取。
+> 搜索的 provider 排序见 [websearch.md](websearch.md)。
 
 ## 1. 目标
 
-在现有 `src/plugins/websearch` 上增加 Tavily 搜索后端：
+在统一接口后面接入两个 Tavily 能力：
 
 ```text
-POST https://api.tavily.com/search
-Authorization: Bearer <TAVILY_API_KEY>
-Content-Type: application/json
+POST https://api.tavily.com/search    → SearchBackend
+POST https://api.tavily.com/extract   → FetchBackend
 ```
 
-同时满足以下约束：
+约束：
 
-- 使用现有 `SearchBackend` 接口，便于继续增加后端；
-- `web_search` 工具名不变；新增可选 `provider` 参数，默认 `auto` 保持原行为；
-- 一次搜索只使用一个后端，不做多引擎结果聚合；
-- fallback 只处理临时故障，不掩盖鉴权、参数或配置错误；
-- Core、AgentLoop、TUI 不感知具体搜索服务商。
+- 使用现有 `SearchBackend` / `FetchBackend` 接口；
+- 工具名和参数不变；
+- 搜索一次只使用一个 provider；
+- 正文提取结果映射成 `FetchResult`，不把厂商字段直接暴露给模型；
+- Core、AgentLoop、TUI 不感知 Tavily；
+- 鉴权、请求和响应映射留在 provider 插件内。
 
-## 2. 架构
-
-```mermaid
-flowchart LR
-    AL[AgentLoop] -->|ctx.tools.execute| TR[ToolRegistry]
-    TR -->|web_search| WP[websearch/tool.ts]
-    WP -->|search| WS[ctx.webSearch]
-    WS -->|provider 配置| P[主 provider：Tavily 或 DeepSeek]
-    WS -.->|可重试错误<br/>且启用 fallback| S[备用 provider]
-    WS -.->|不可重试错误| E[直接抛错]
-    P -->|POST| API1[DeepSeek Search / Tavily API]
-    S -->|POST| API2[另一个搜索 API]
-    API1 -->|SearchResult[]| WP
-    API2 -->|SearchResult[]| WP
-    WP -->|格式化文本| TR
-    TR -->|tool result| AL
-```
-
-Tavily 和 DeepSeek Search 使用同一个工具入口：
+## 2. 文件与依赖
 
 ```text
-web_search(query, count, provider?)
-```
-
-只是后端配置不同。fallback 是调用策略，不改变工具协议；省略 `provider`
-或传 `auto` 时使用 preset 的主/备配置。
-
-## 3. 文件结构
-
-```text
-src/plugins/websearch/
-├── README.md                 # 使用方式和配置
-├── service.ts                # ctx.webSearch：provider 注册、选择和 fallback
-├── tool.ts                   # 注册 web_search
-├── types.ts                  # SearchBackend / SearchRequest / SearchResult / SearchError
-├── fallback.ts               # 按可重试错误切换后端
-└── backends/
-    ├── deepseek.ts           # DeepSeek Search
-    └── tavily.ts             # Tavily Search
-```
-
-测试：
-
-```text
+src/plugins/websearch/backends/tavily.ts   # TavilySearchBackend
+src/plugins/web-fetch/backends/tavily.ts   # TavilyFetchBackend
 test/websearch.test.ts
+test/web-fetch.test.ts
 ```
 
-Tavily provider 本身不新增 Core 文件；通用的 preset 管理位于
-`src/core/preset`，不认识任何搜索厂商。
+两个插件都注册到各自的能力 seam：
 
-## 4. 依赖关系
-
-```mermaid
-flowchart TD
-    M[src/core/preset/standard.yml] --> PR[preset-resolver.ts]
-    PR --> W[websearch/tool.ts]
-    PR --> S[websearch/service.ts]
-    PR --> D[backends/deepseek.ts]
-    PR --> V[backends/tavily.ts]
-    W --> S
-    S --> T[websearch/types.ts]
-    S --> F[fallback.ts]
-    F --> T
-    V --> API[Tavily API]
-    D --> DS[DeepSeek Search API]
-
-    TR[core/tools/registry.ts] -.->|ctx.tools| W
+```text
+web-search-tavily → ctx.webSearch.register({ name: 'tavily', ... })
+web-fetch-tavily  → ctx.webFetch.register({ name: 'tavily', ... })
 ```
 
-依赖约束：
+两者复用同一组环境变量：
 
-- `tavily.ts` 和 `deepseek.ts` 只实现 `SearchBackend`，并作为 provider 插件注册；
-- `fallback.ts` 只依赖 `SearchBackend`、`SearchRequest` 和可重试错误判定；
-- `service.ts` 负责 provider 注册、选择和 fallback；
-- `tool.ts` 负责 `web_search` schema、参数校验和结果格式化；
-- Core 不认识 Tavily 或 DeepSeek Search。
+```env
+TAVILY_API_KEY=
+TAVILY_BASE_URL=https://api.tavily.com
+```
 
-## 5. Tavily 请求
+缺少 `TAVILY_API_KEY` 时两个插件都会在启动时报错。
 
-### 5.1 基本信息
+## 3. Tavily Search
 
-| 项 | 值 |
-| --- | --- |
-| Endpoint | `POST https://api.tavily.com/search` |
-| 鉴权 | `Authorization: Bearer <TAVILY_API_KEY>` |
-| Content-Type | `application/json` |
-| 默认搜索深度 | `basic` |
-| `max_results` | 0–20，默认 10 |
-
-### 5.2 请求字段
-
-第一版使用：
+### 3.1 请求
 
 ```json
 {
@@ -126,31 +62,28 @@ flowchart TD
 }
 ```
 
+鉴权：
+
+```text
+Authorization: Bearer <TAVILY_API_KEY>
+```
+
 映射：
 
 | 我们的字段 | Tavily 字段 | 说明 |
 | --- | --- | --- |
 | `query` | `query` | 原样传递 |
-| `count` | `max_results` | 统一上限 50，Tavily 单次最多 20，后端按 `min(20, count)` 截断 |
-| 固定值 | `search_depth` | 第一版 `basic` |
+| `count` | `max_results` | 统一上限 50，Tavily 单次最多 20，后端取 `min(20, count)` |
+| 固定值 | `search_depth` | `basic`，1 credit |
 | 固定值 | `include_raw_content` | `false`，正文交给 `web_fetch` |
 | 固定值 | `include_published_date` | 为 `date` 映射提供发布时间 |
 | 固定值 | `topic` | `general` |
 | 暂不传 | `include_answer` | 不让 Tavily 生成答案 |
 | 暂不传 | `include_images` | 不处理图片 |
 | 暂不传 | `include_domains` / `exclude_domains` | 后续来源白名单再接入 |
-| 暂不传 | `start_date` / `end_date` / `time_range` | 产品时间范围后续接入 |
+| 暂不传 | `start_date` / `end_date` / `time_range` | 后续时间范围再接入 |
 
-`search_depth` 的成本：
-
-- `basic`、`fast`、`ultra-fast`：1 credit；
-- `advanced`：2 credits。
-
-第一版固定 `basic`，不让模型切换。
-
-## 6. Tavily 响应映射
-
-Tavily 成功响应主要字段：
+### 3.2 响应
 
 ```json
 {
@@ -172,132 +105,117 @@ Tavily 成功响应主要字段：
 
 | Tavily | SearchResult | 说明 |
 | --- | --- | --- |
-| `title` | `title` | 缺失时给空字符串 |
-| `url` | `url` | 缺失时给空字符串 |
+| `title` | `title` | 缺失时为空字符串 |
+| `url` | `url` | 缺失时为空字符串 |
 | `content` | `snippet` / `summary` | Tavily 的短描述 |
-| `published_date` | `date` | Tavily 原始日期字符串 |
+| `published_date` | `date` | 保留原始日期字符串 |
 | 无 | `siteName` | 不伪造 |
 | 无 | `authority` | 不伪造 |
 
-## 7. Provider 选择与 fallback
+空 `results` 是正常结果，质量分为 0，`auto` 模式会继续尝试其他 provider。
 
-Provider 选择和 fallback 由 [src/core/preset/standard.yml](../src/core/preset/standard.yml) 声明：
+## 4. Tavily Extract
+
+### 4.1 请求
+
+```json
+{
+  "urls": "https://example.com/article",
+  "extract_depth": "basic",
+  "include_images": false
+}
+```
+
+- `urls` 可以传单个 URL 或 1–20 个 URL；抓取工具一次只传一个；
+- `extract_depth: basic` 使用基础提取；
+- 不请求图片；
+- 默认返回 Markdown；
+- 请求超时 30 秒。
+
+### 4.2 响应
+
+```json
+{
+  "results": [
+    {
+      "url": "https://example.com/article",
+      "raw_content": "# Example article\n\n正文……"
+    }
+  ],
+  "failed_results": [
+    {
+      "url": "https://example.com/unavailable",
+      "error": "Failed to retrieve content"
+    }
+  ]
+}
+```
+
+映射规则：
+
+- `results[0].raw_content` → `FetchResult.content`；
+- `results[0].url` → `FetchResult.url`，缺失时使用请求 URL；
+- 取正文第一个一级标题（`# `）作为 `title`，没有则为空；忽略 `##` 等较低级
+  标题，避免把 `## Contents` 之类的导航标题当成页面标题；
+- HTTP 200 也可能只返回 `failed_results`，此时转换成可重试的 `FetchError`；
+- `failed_results[].error` 写入错误信息，便于诊断。
+
+Tavily Extract 返回 Markdown，不解析 HTML，因此通常没有 `pagination`。
+需要 `Next page` / `Last page` 时显式使用 `provider: http`。
+
+## 5. 配置
 
 ```yaml
-- id: web-search-service
-  name: web-search-service
-  config:
-    provider: deepseek
-    fallback: tavily
-
 - id: web-search-tavily
   name: web-search-tavily
   config:
     apiKeyEnv: TAVILY_API_KEY
     baseURLEnv: TAVILY_BASE_URL
 
-- id: web-search-deepseek
-  name: web-search-deepseek
+- id: web-fetch-tavily
+  name: web-fetch-tavily
   config:
-    apiKeyEnv: DEEPSEEK_API_KEY
-    baseURLEnv: DEEPSEEK_BASE_URL
+    apiKeyEnv: TAVILY_API_KEY
+    baseURLEnv: TAVILY_BASE_URL
 ```
 
-规则：
+`apiKey` / `baseURL` 可以直接写在插件配置里，优先级高于环境变量。
 
-- `provider` 是主 provider；
-- `fallback` 为空或 `none` 时不启用 fallback；
-- fallback 与主 provider 相同时不重复包装；
-- provider 插件从 `apiKeyEnv` / `baseURLEnv` 读取凭据和端点；
-- 主 provider 成功时不会调用 fallback；
-- 单次调用显式指定 `provider` 时直接使用该 provider，不触发 fallback；
-- 不做并发请求、结果合并或多次重试。
+## 6. 错误与 fallback
 
-`ctx.webSearch` 在每次搜索时解析主 provider 和 fallback：
+`SearchError` / `FetchError` 都携带 `status` 和 `retryable`：
 
-```ts
-const primary = this.providers.get(this.provider)
-const secondary = this.providers.get(this.fallback)
-const backend = secondary
-  ? new FallbackSearchBackend(primary, secondary)
-  : primary
-```
+- 网络错误、超时：可重试；
+- `408`、`429`、`434`：可重试；
+- `5xx`：可重试；
+- `400`、`401`、`402`、`403`、`432`、`433`：不可重试；
+- 响应不是合法 JSON：可重试；
+- Tavily Extract 的 `failed_results`：可重试，允许 fallback 到 HTTP。
 
-## 8. 错误与 fallback 策略
+搜索的 `auto` 模式不按 `retryable` 决定是否换 provider；任何失败都会降低评分
+并继续尝试。抓取的 fallback 只在 `FetchError.retryable === true` 时切换，规则
+见 [web-fetch.md](web-fetch.md)。
 
-`SearchError` 携带 `status` 与 `retryable`：
+## 7. 测试
 
-```ts
-new SearchError(message, status, retryable)
-```
+`test/websearch.test.ts` 覆盖：
 
-触发 fallback 的情况：
+- Bearer header、请求字段和 `max_results` 截断；
+- `title` / `url` / `content` / `published_date` 映射。
 
-- 网络错误或超时；
-- `408 Request Timeout`；
-- `429 Too Many Requests`；
-- `5xx` 服务端错误；
-- Tavily `434`（Flex tier 容量不足）。
+`test/web-fetch.test.ts` 覆盖：
 
-不触发 fallback 的情况：
+- Bearer header、`/extract` 路径和请求 body；
+- `raw_content`、标题提取和正文输出；
+- HTTP 200 + `failed_results` 时切换到 HTTP fallback。
 
-- 缺少 API Key；
-- `400` / `401` / `402` / `403` / `404` / `422` 等请求或鉴权错误；
-- 查询为空、参数越界等本地校验错误；
-- 主后端返回空结果（这是成功结果，不是错误）。
+真实 Tavily 调用只做手动 smoke test，不放进默认测试，避免网络和计费。
 
-`FallbackSearchBackend` 只做一次切换：
+## 8. 暂不做
 
-```ts
-try {
-  return await this.primary.search(request)
-} catch (error) {
-  if (!isRetryableSearchError(error)) throw error
-  return this.secondary.search(request)
-}
-```
-
-第一版不实现指数退避，也不在主后端成功但结果为空时切换。
-
-## 9. 测试
-
-`test/websearch.test.ts` 使用本地 HTTP 服务，不访问真实 API：
-
-- DeepSeek 请求 Authorization 和 body 字段正确；
-- DeepSeek `results` 映射为 `SearchResult`；
-- Tavily Bearer header、请求字段和 `max_results` 截断正确；
-- Tavily `title`、`url`、`content`、`published_date` 映射正确；
-- 主后端返回可重试 `503` 时调用 fallback，并使用 fallback 结果；
-- 主后端返回不可重试 `401` 时不调用 fallback；
-- 显式 `provider: tavily` 时跳过主后端和 fallback；
-- 未注册的 provider 会被工具层拒绝。
-
-真实 Tavily/DeepSeek 搜索只做手动 smoke test，不放进默认测试，避免网络和
-计费。
-
-## 10. 实现状态
-
-已完成：
-
-1. 统一 `SearchResult` 映射，只保留工具用到的字段。
-2. 新增 `SearchError`、`isRetryableSearchError`。
-3. `backends/tavily.ts` 作为 provider 插件注册到 `ctx.webSearch`。
-4. `fallback.ts` 由 `ctx.webSearch` 使用。
-5. `src/core/preset/standard.yml` 声明 Tavily/DeepSeek provider 和 fallback 顺序。
-6. `main.ts` 通过 preset loader 挂载插件，不再直接配置搜索后端。
-7. 更新 `.env.example`、README、module-dependencies 和本目录 README。
-8. 增加本地 Tavily、preset 与 fallback 测试。
-
-## 11. 暂不做
-
-- 多后端结果聚合；
-- 多级 fallback 链；
-- 重试次数、退避和熔断；
-- `include_answer`；
-- 图片搜索；
-- `include_domains` / `exclude_domains` 白名单；
-- `time_range` / `start_date` / `end_date`；
-- Tavily Extract / Crawl；
+- `include_answer`、图片搜索；
+- 域名白名单、时间范围、来源过滤；
+- Tavily Crawl / Map；
+- 批量提取（工具层一次只传一个 URL）；
+- 提取结果的语义重排；
 - 搜索缓存。
-
-这些能力后续按产品需求单独接入。

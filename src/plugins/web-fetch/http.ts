@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { FetchError } from './types.ts'
+import { FetchError, parseFetchUrl } from './types.ts'
 import type { FetchBackend, FetchRequest, FetchResult, PaginationLinks } from './types.ts'
 
 /** Hard cap on downloaded bytes. */
@@ -197,15 +197,7 @@ export class HttpFetchBackend implements FetchBackend {
   readonly name = 'http'
 
   async fetch(request: FetchRequest): Promise<FetchResult> {
-    let url: URL
-    try {
-      url = new URL(request.url)
-    } catch {
-      throw new FetchError(`invalid URL: ${request.url}`, undefined, false)
-    }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      throw new FetchError(`unsupported URL protocol: ${url.protocol}`, undefined, false)
-    }
+    const url = parseFetchUrl(request.url)
 
     const timeout = AbortSignal.timeout(20_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout

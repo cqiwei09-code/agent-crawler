@@ -2,7 +2,7 @@
 export interface SearchRequest {
   query: string
   count?: number
-  /** Explicit registered provider; `ctx.webSearch` bypasses its fallback pair. */
+  /** Explicit registered provider; bypasses quality-based selection. */
   provider?: string
   signal?: AbortSignal
 }
@@ -24,7 +24,7 @@ export interface SearchBackend {
   search(request: SearchRequest): Promise<SearchResult[]>
 }
 
-/** Search failure with enough information for an optional fallback backend. */
+/** Search failure with provider status and retryability. */
 export class SearchError extends Error {
   constructor(
     message: string,
@@ -34,9 +34,4 @@ export class SearchError extends Error {
     super(message)
     this.name = 'SearchError'
   }
-}
-
-/** Whether a failure should try the configured fallback backend. */
-export function isRetryableSearchError(error: unknown): boolean {
-  return error instanceof SearchError && error.retryable
 }

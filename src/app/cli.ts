@@ -44,11 +44,11 @@ export function parseCli(argv: readonly string[]): CliOptions {
 /** Print the supported CLI usage. */
 export function usage(): string {
   return `Usage:
-  agent-crawler "topic"             run one non-interactive research task
-  agent-crawler --tui               open the interactive terminal UI
-  agent-crawler                     open TUI when stdin is a TTY
-  agent-crawler --no-tui "topic"    force one-shot mode
-  agent-crawler "topic" --out FILE  write the answer to FILE
+  crawler "topic"             run one non-interactive research task
+  crawler --tui               open the interactive terminal UI
+  crawler                     open TUI when stdin is a TTY
+  crawler --no-tui "topic"    force one-shot mode
+  crawler "topic" --out FILE  write the answer to FILE
 
 Options:
   --tui       force interactive TUI

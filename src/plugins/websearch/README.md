@@ -5,7 +5,7 @@
 提供搜索能力 seam 和面向模型的 `web_search` 工具：
 
 ```text
-ctx.webSearch   搜索 provider 注册、选择和 fallback
+ctx.webSearch   搜索 provider 注册、质量排序和显式选择
 web_search      参数校验、搜索调用、结果格式化
 ```
 
@@ -14,16 +14,18 @@ web_search      参数校验、搜索调用、结果格式化
 ```text
 POST {DEEPSEEK_BASE_URL}/v1/tools/search
 POST {TAVILY_BASE_URL}/search
+POST {SERPER_BASE_URL}/search
 ```
 
 ## 文件
 
-- `service.ts`：`WebSearchService` / `ctx.webSearch`，provider 注册和 fallback。
+- `service.ts`：`WebSearchService` / `ctx.webSearch`，provider 注册、质量评分和
+  自动排序。
 - `tool.ts`：注册 `web_search`，不 import 具体 provider。
 - `types.ts`：`SearchBackend`、`SearchRequest`、`SearchResult`、`SearchError`。
-- `fallback.ts`：按可重试错误切换 provider。
 - `backends/deepseek.ts`：DeepSeek Search provider 插件。
 - `backends/tavily.ts`：Tavily Search provider 插件。
+- `backends/serper.ts`：Serper Search provider 插件。
 
 ## 组合方式
 
@@ -49,19 +51,25 @@ POST {TAVILY_BASE_URL}/search
     apiKeyEnv: DEEPSEEK_API_KEY
     baseURLEnv: DEEPSEEK_BASE_URL
 
+- id: web-search-serper
+  name: web-search-serper
+  config:
+    apiKeyEnv: SERPER_API_KEY
+    baseURLEnv: SERPER_BASE_URL
+
 - id: tool-web-search
   name: tool-web-search
 ```
 
-provider 配置优先读取 `apiKey` / `baseURL`；未提供时读取对应的环境变量。
-`SEARCH_PROVIDER` 和 `SEARCH_FALLBACK` 环境变量不再参与运行，provider 选择
-由 preset 中的 `web-search-service` 配置决定。
+`provider` / `fallback` 只决定初始首选和次选；之后按每个 provider 的历史结果
+质量排序。DeepSeek、Tavily 缺失密钥会启动失败，Serper 缺失时只警告并跳过。
+`SEARCH_PROVIDER` 和 `SEARCH_FALLBACK` 环境变量不参与运行。
 
 ## 工具参数
 
 - `query`：1–128 字符；
 - `count`：1–50，默认 10；Tavily 单次最多返回 20 条；
-- `provider`：可选，`auto`（默认）或已注册的 provider id；显式选择会跳过
-  primary/fallback，结果不足或无关时可切换引擎重试。
+- `provider`：可选，`auto`（默认）或已注册的 provider id；显式选择会跳过质量
+  排序。`auto` 会在结果质量不足或 provider 调用失败时继续尝试下一个。
 
 搜索只返回摘要，正文由 `web_fetch` 获取；每条摘要最多 500 字符。

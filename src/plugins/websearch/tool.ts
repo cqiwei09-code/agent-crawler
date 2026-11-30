@@ -26,7 +26,7 @@ function safeSlice(text: string, end: number): string {
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end)
 }
 
-/** Resolve an explicit search provider, or `undefined` for the default pair. */
+/** Resolve an explicit search provider, or `undefined` for quality ranking. */
 function readProvider(ctx: Context, value: unknown): string | undefined {
   if (value === undefined || value === 'auto') return undefined
   if (typeof value !== 'string') throw new Error('provider must be a string')
@@ -42,8 +42,8 @@ function providerParameter(ctx: Context): Record<string, unknown> {
     type: 'string',
     enum: ['auto', ...providers],
     description: providers.length === 0
-      ? 'Search provider. auto uses the configured primary/fallback.'
-      : `Search provider. auto uses the configured primary/fallback; ${providers.join(', ')} forces one provider. Switch providers when results are missing or irrelevant.`,
+      ? 'Search provider. No provider is registered.'
+      : `Search provider. auto ranks ${providers.join(', ')} by recent result quality and switches when results are weak; naming one forces it.`,
   }
 }
 
@@ -76,7 +76,7 @@ export function apply(ctx: Context): void {
 
   ctx.effect(() => ctx.tools.register({
     name: 'web_search',
-    description: 'Search the web for candidate sources. Results are leads; use web_fetch to read and verify pages. Switch provider when results are missing or irrelevant.',
+    description: 'Search the web for candidate sources. Results are leads; use web_fetch to read and verify pages. auto prefers providers with better recent results; switch provider when results are missing or irrelevant.',
     parameters: {
       type: 'object',
       properties: {

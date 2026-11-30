@@ -44,3 +44,23 @@ export class FetchError extends Error {
 export function isRetryableFetchError(error: unknown): boolean {
   return error instanceof FetchError && error.retryable
 }
+
+/** Validate an absolute http(s) fetch target and reject credentials. */
+export function parseFetchUrl(raw: string): URL {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new FetchError(`invalid URL: ${raw}`, undefined, false)
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new FetchError(`unsupported URL protocol: ${url.protocol}`, undefined, false)
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new FetchError('URL must not contain credentials', undefined, false)
+  }
+  if (url.toString().length > 8192) {
+    throw new FetchError('URL must contain at most 8192 characters', undefined, false)
+  }
+  return url
+}

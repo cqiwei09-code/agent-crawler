@@ -19,12 +19,21 @@ const modules: Record<string, ModuleLoader> = {
   'web-search-tavily': async () => (
     await import('../plugins/websearch/backends/tavily.ts')
   ) as unknown as Plugin,
+  'web-search-serper': async () => (
+    await import('../plugins/websearch/backends/serper.ts')
+  ) as unknown as Plugin,
   'web-fetch-service': async () => {
     const { WebFetchService } = await import('../plugins/web-fetch/service.ts')
     return WebFetchService
   },
   'web-fetch-deepseek': async () => (
     await import('../plugins/web-fetch/backends/deepseek.ts')
+  ) as unknown as Plugin,
+  'web-fetch-tavily': async () => (
+    await import('../plugins/web-fetch/backends/tavily.ts')
+  ) as unknown as Plugin,
+  'web-fetch-serper': async () => (
+    await import('../plugins/web-fetch/backends/serper.ts')
   ) as unknown as Plugin,
   'web-fetch-http': async () => (
     await import('../plugins/web-fetch/http.ts')

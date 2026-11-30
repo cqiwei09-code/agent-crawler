@@ -1,7 +1,8 @@
 # Web Fetch 工具设计
 
-> 当前实现：抓取能力拆成 `ctx.webFetch`、DeepSeek Fetch / HTTP provider 和
-> `web_fetch` / `web_fetch_many` 工具；provider 选择与 fallback 由
+> 当前实现：抓取能力拆成 `ctx.webFetch`、DeepSeek Fetch / Tavily Extract /
+> Serper Scrape / 直接 HTTP provider，以及 `web_fetch` / `web_fetch_many`
+> 工具；provider 选择与 fallback 由
 > [src/core/preset/standard.yml](../src/core/preset/standard.yml) 声明。
 
 ## 1. 目标
@@ -15,16 +16,15 @@ web_fetch_many → 批量抓取、逐 URL 错误隔离、按行过滤和匹配�
 ```
 
 当前标准 preset 使用 DeepSeek Fetch 作为主 provider，直接 HTTP 抓取作为可重试
-错误的 fallback。DeepSeek 同时提供 Search 与 Fetch 接口，见
-[DeepSeek 工具 API](https://api-docs.deepseek.com/zh-cn/guides/search/)。
+错误的 fallback；Tavily Extract 和 Serper Scrape 作为可显式选择的 provider。
 
 设计要求：
 
 - 使用统一的 `FetchBackend` 接口；
 - 工具名和参数不随后端变化；
-- 保留继续增加抓取后端的能力；
-- 主后端遇到可重试错误时，可自动切到另一个后端；
-- 模型可显式选择 provider，用 HTTP 后端保留 Markdown 可能丢掉的元数据和分页链接；
+- 主后端遇到可重试错误时，可自动切到备用后端；
+- 模型可显式选择 provider，用 HTTP 后端保留 Markdown 可能丢掉的元数据和分页
+  链接；
 - 批量工具只做有限次顺序抓取，不做队列或调度；
 - 不把厂商字段原样暴露给模型；
 - Core 的 `ctx.tools` 注册表和 Agent Loop 不需要修改。
@@ -36,15 +36,12 @@ web_fetch_many → 批量抓取、逐 URL 错误隔离、按行过滤和匹配�
 
 Web Fetch 包含以下独立职责：
 
-- DeepSeek Fetch 请求/响应；
+- DeepSeek Fetch、Tavily Extract、Serper Scrape 和直接 HTTP 的请求/响应；
 - 直接 HTTP 下载、HTML 转文本、分页链接提取和错误诊断；
 - 后端选择、显式 provider 和 fallback；
 - 批量 URL 循环、逐 URL 错误隔离和按行过滤；
 - 错误分类与 fallback；
 - 单元测试和独立文档。
-
-因此实现放在 `src/plugins/web-fetch/`。旧的单文件
-`src/tools/web-fetch.ts` 已删除。
 
 ## 3. 目录
 
@@ -57,7 +54,9 @@ src/plugins/web-fetch/
 ├── fallback.ts            # 可重试错误时切换 provider
 ├── http.ts                # 通用直连 HTTP 抓取 + 分页链接提取 provider 插件
 └── backends/
-    └── deepseek.ts        # DeepSeek Fetch provider 插件
+    ├── deepseek.ts        # DeepSeek Fetch provider 插件
+    ├── tavily.ts          # Tavily Extract provider 插件
+    └── serper.ts          # Serper Scrape provider 插件
 ```
 
 测试放在 `test/web-fetch.test.ts`。
@@ -69,23 +68,22 @@ flowchart LR
     AL[AgentLoop] -->|schemas / execute| TR[ToolRegistry]
     TR -->|web_fetch / web_fetch_many| WT[web-fetch/tool.ts]
     WT -->|抓取请求| WF[ctx.webFetch]
-    WF -->|显式 provider 或主 provider| D[DeepSeek Fetch / 直接 HTTP]
-    WF -->|可重试错误| H[另一个 provider]
-    D -->|title / markdown / text / pagination| FR[FetchResult]
-    H -->|title / text / pagination| FR
+    WF -->|显式 provider 或主 provider| P[DeepSeek / Tavily / Serper / HTTP]
+    WF -->|可重试错误| H[配置的备用 provider]
+    P -->|title / content / pagination| FR[FetchResult]
+    H -->|title / content / pagination| FR
     FR --> WT
     WT -->|文本结果| TR
     TR -->|tool result| AL
-    AL -->|append tool/result| SS[(Session)]
 ```
 
 阅读方式：
 
-- `ToolRegistry` 只负责注册和转发，不认识具体抓取服务商。
-- `web-fetch/tool.ts` 负责参数校验、批量循环、内容裁剪和结果格式化。
-- `ctx.webFetch` 负责 provider 选择、显式 provider 和 fallback。
-- 显式 `provider` 会直接使用该 provider，不再尝试 fallback。
-- fallback 只在主 provider 失败且错误可重试时发生；不会同时请求两个 provider。
+- `ToolRegistry` 只负责注册和转发，不认识具体抓取服务商；
+- `web-fetch/tool.ts` 负责参数校验、批量循环、内容裁剪和结果格式化；
+- `ctx.webFetch` 负责 provider 选择、显式 provider 和 fallback；
+- 显式 `provider` 会直接使用该 provider，不再尝试 fallback；
+- fallback 只在主 provider 失败且错误可重试时发生，不会同时请求两个 provider。
 
 ### 3.2 模块依赖
 
@@ -98,13 +96,10 @@ web-fetch/service.ts
 ├── ./types.ts
 └── 不 import 具体 provider
 
-web-fetch/backends/deepseek.ts
-├── ./types.ts
-└── fetch(/v1/tools/fetch)
-
-web-fetch/http.ts
-├── ./types.ts
-└── fetch(目标页面)
+web-fetch/backends/deepseek.ts → ./types.ts, fetch(/v1/tools/fetch)
+web-fetch/backends/tavily.ts   → ./types.ts, fetch(/extract)
+web-fetch/backends/serper.ts   → ./types.ts, fetch(scrape endpoint)
+web-fetch/http.ts              → ./types.ts, fetch(目标页面)
 ```
 
 `web-fetch` 不 import `src/core` 的工具实现；`core/tools` 也不 import
@@ -112,12 +107,10 @@ web-fetch/http.ts
 
 ## 4. 后端接口
 
-`types.ts` 定义统一协议：
-
 ```ts
 export interface FetchRequest {
   url: string
-  /** 显式 provider；由 ctx.webFetch 消费，指定后跳过主/备 fallback。 */
+  /** 显式 provider；指定后跳过主/备 fallback。 */
   provider?: string
   signal?: AbortSignal
 }
@@ -145,15 +138,16 @@ export class FetchError extends Error {
 }
 ```
 
-`url` 是后端能确认的最终 URL：HTTP 后端返回重定向后的地址，DeepSeek Fetch
-返回请求 URL。`content` 是后端自己的正文格式：DeepSeek 返回 Markdown，HTTP
-后端返回去掉标签的纯文本。
+`url` 是后端能确认的最终 URL：HTTP 后端返回重定向后的地址，其余后端通常返回
+请求 URL 或厂商响应中的 URL。`content` 是后端自己的正文格式：DeepSeek、
+Tavily、Serper 返回 Markdown/纯文本，HTTP 后端返回去掉标签的纯文本。
 
-`pagination` 是可选的下一页/末页提示。只有能读取原始 HTML 的后端（当前是
-HTTP）才会填充；DeepSeek Fetch 返回已转换的 Markdown，通常没有分页链接。
+`pagination` 是可选的下一页/末页提示。只有能读取原始 HTML 的 HTTP 后端会
+填充；其余后端不解析分页。
+
 `provider` 是请求级选择，不改变 preset 的默认主/备配置。
 
-## 5. DeepSeek Fetch 映射
+## 5. DeepSeek Fetch
 
 ### 5.1 请求
 
@@ -163,22 +157,22 @@ HTTP）才会填充；DeepSeek Fetch 返回已转换的 Markdown，通常没有�
 }
 ```
 
-请求 URL 由：
+请求 URL：
 
 ```text
-DEEPSEEK_BASE_URL + /v1/tools/fetch
+{DEEPSEEK_BASE_URL}/v1/tools/fetch
 ```
 
-组成，默认 `https://api.deepseek.com/v1/tools/fetch`。鉴权使用
+默认 `https://api.deepseek.com/v1/tools/fetch`，鉴权使用
 `Authorization: Bearer <DEEPSEEK_API_KEY>`。
 
-DeepSeek 对 `url` 的约束：
+URL 约束：
 
 - 长度不超过 8192；
 - 必须是带 host 的 HTTP/HTTPS URL；
 - 不能携带用户名或密码。
 
-后端在发请求前检查以上约束；工具层也会拒绝非 http(s) 和带凭据的 URL。
+后端和工具层都会检查这些约束。
 
 ### 5.2 响应
 
@@ -201,11 +195,63 @@ DeepSeek 文档说明抓取结果受目标站点可用性和访问策略影响�
 DeepSeek Fetch 生成的 Markdown 可能省略上映年份、分页导航等非正文信息；
 HTTP 后端会保留这些纯文本字段，因此批量列表抓取优先显式选择 `http`。
 
-## 6. HTTP 后端
+## 6. Tavily Extract
 
-`http.ts` 是原来的直接抓取逻辑迁移而来，不依赖第三方 API：
+请求：
 
-- 只接受 http(s) URL；
+```json
+{
+  "urls": "https://example.com/article",
+  "extract_depth": "basic",
+  "include_images": false
+}
+```
+
+Endpoint 为 `{TAVILY_BASE_URL}/extract`，鉴权使用
+`Authorization: Bearer <TAVILY_API_KEY>`。
+
+响应映射：
+
+- `results[0].raw_content` → `content`；
+- `results[0].url` → `url`，缺失时使用请求 URL；
+- 第一个一级标题（`# `）→ `title`，忽略较低级标题；
+- HTTP 200 但正文为空、或只返回 `failed_results` 时，抛可重试 `FetchError`，
+  允许 fallback 到 HTTP；
+- 不解析 HTML 分页。
+
+详见 [tavily.md](tavily.md)。
+
+## 7. Serper Scrape
+
+请求：
+
+```json
+{
+  "url": "https://example.com/article",
+  "includeMarkdown": true
+}
+```
+
+Endpoint 为 `{SERPER_SCRAPE_BASE_URL}`，默认
+`https://scrape.serper.dev`，鉴权使用 `X-API-KEY`。请求固定带
+`includeMarkdown: true`，否则响应通常只有 `text`，没有 Markdown。
+
+响应映射：
+
+- `markdown` 优先，其次 `text` → `content`；
+- `metadata.title` / 顶层 `title` / 第一个一级标题（`# `）→ `title`；
+- `metadata.url` → `url`，缺失时使用请求 URL；
+- 正文为空时抛可重试 `FetchError`；
+- 不解析 HTML 分页。
+
+Serper 是可选 provider：缺少 `SERPER_API_KEY` 时插件打印警告并跳过注册。
+详见 [serper.md](serper.md)。
+
+## 8. HTTP 后端
+
+`http.ts` 不依赖第三方 API：
+
+- 只接受 http(s) URL，拒绝凭据；
 - 下载上限固定 2 MiB；
 - 超时 20 秒；
 - HTML 去掉 `script/style` 等噪声后转成纯文本，并提取 `<title>`；
@@ -219,11 +265,11 @@ HTTP 后端会保留这些纯文本字段，因此批量列表抓取优先显式
 自定义 CSS 类或纯 JavaScript 分页时，`pagination` 可能为空。
 
 它作为标准 preset 的 fallback：当 DeepSeek Fetch 返回可重试错误时，再尝试
-直接抓取同一 URL。两个后端都是只读请求。
+直接抓取同一 URL。所有后端都只发送只读请求。
 
-## 7. 工具定义与返回格式
+## 9. 工具定义与返回格式
 
-### 7.1 `web_fetch`
+### 9.1 `web_fetch`
 
 ```ts
 {
@@ -234,7 +280,7 @@ HTTP 后端会保留这些纯文本字段，因此批量列表抓取优先显式
     properties: {
       url: { type: 'string' },
       max_chars: { type: 'integer', minimum: 500, maximum: 20000 },
-      provider: { type: 'string', enum: ['auto', 'deepseek', 'http'] },
+      provider: { type: 'string', enum: ['auto', 'deepseek', 'tavily', 'serper', 'http'] },
     },
     required: ['url'],
     additionalProperties: false,
@@ -244,9 +290,8 @@ HTTP 后端会保留这些纯文本字段，因此批量列表抓取优先显式
 
 - `url`：必填，绝对 http(s) URL，不能带用户名/密码；
 - `max_chars`：输出正文上限，默认 6000，最小 500，最大 20000；
-- `provider`：`auto` 使用 preset 的主/备 provider；指定 `deepseek` 或 `http`
-  时只使用该 provider，不触发 fallback。枚举值由 `ctx.webFetch.list()` 在
-  工具注册时生成。
+- `provider`：`auto` 使用 preset 的主/备 provider；指定具体值时只使用该
+  provider，不触发 fallback。枚举值由 `ctx.webFetch.list()` 在工具注册时生成。
 
 返回格式：
 
@@ -266,7 +311,7 @@ Last page: https://example.com/list/page/23
 [text truncated at 6000 chars]
 ```
 
-### 7.2 `web_fetch_many`
+### 9.2 `web_fetch_many`
 
 ```ts
 {
@@ -278,7 +323,7 @@ Last page: https://example.com/list/page/23
       urls: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 10 },
       max_chars: { type: 'integer', minimum: 500, maximum: 20000 },
       filter: { type: 'string' },
-      provider: { type: 'string', enum: ['auto', 'deepseek', 'http'] },
+      provider: { type: 'string', enum: ['auto', 'deepseek', 'tavily', 'serper', 'http'] },
     },
     required: ['urls'],
     additionalProperties: false,
@@ -324,10 +369,7 @@ Total matches: 8
 - 工具不自动跟随 `Next page`；模型读取分页提示后自行组织下一批 URL；
 - 当前最多 10 个 URL，23 页列表需要 3 次批量调用。
 
-## 8. 配置
-
-provider 选择与 fallback 由
-[src/core/preset/standard.yml](../src/core/preset/standard.yml) 声明：
+## 10. 配置
 
 ```yaml
 - id: web-fetch-service
@@ -342,6 +384,18 @@ provider 选择与 fallback 由
     apiKeyEnv: DEEPSEEK_API_KEY
     baseURLEnv: DEEPSEEK_BASE_URL
 
+- id: web-fetch-tavily
+  name: web-fetch-tavily
+  config:
+    apiKeyEnv: TAVILY_API_KEY
+    baseURLEnv: TAVILY_BASE_URL
+
+- id: web-fetch-serper
+  name: web-fetch-serper
+  config:
+    apiKeyEnv: SERPER_API_KEY
+    baseURLEnv: SERPER_SCRAPE_BASE_URL
+
 - id: web-fetch-http
   name: web-fetch-http
 
@@ -351,15 +405,16 @@ provider 选择与 fallback 由
 
 规则：
 
-- `provider` 是主抓取 provider；
+- `provider` 是主抓取 provider，`fallback` 是备用 provider；
 - `fallback: none` 时不创建备用 provider；
 - provider 插件从 `apiKeyEnv` / `baseURLEnv` 指定的环境变量读取配置；
-- `web-fetch-http` 不读取密钥；
+- `web-fetch-http` 不需要密钥；
+- `web-fetch-serper` 缺少 `SERPER_API_KEY` 时警告并跳过；
 - `web_fetch` / `web_fetch_many` 的 `provider` 参数可以覆盖单次调用的默认
   选择；显式选择不触发 fallback；
 - 修改 preset 后需要重启 TUI，运行中的会话不会重新读取工具列表。
 
-## 9. 错误与 fallback
+## 11. 错误与 fallback
 
 DeepSeek Fetch 使用 OpenAI-compatible 错误格式：
 
@@ -374,7 +429,8 @@ DeepSeek Fetch 使用 OpenAI-compatible 错误格式：
 }
 ```
 
-后端把 HTTP/网络错误转换成 `FetchError`，并标记是否可重试：
+Tavily 使用 `detail.error`，Serper 使用 `message` / `error`。后端统一转换成
+`FetchError`，并标记是否可重试：
 
 - `400`：请求参数错误，不可重试；
 - `401`：API Key 缺失或无效，不可重试；
@@ -383,6 +439,7 @@ DeepSeek Fetch 使用 OpenAI-compatible 错误格式：
 - `404`：目标页面没有可提取正文，不可重试；
 - `408`、`429`、`5xx`：下游超时、限流或服务端错误，可重试；
 - 网络错误、超时：可重试；
+- Tavily `failed_results`、Serper/Tavily 空正文：可重试；
 - 其他 `4xx`：默认不可重试。
 
 启用 fallback 时：
@@ -405,14 +462,18 @@ provider 未注册 → 返回不可重试的 FetchError
 只写入该 URL 的 `ERROR:` 段落，其余 URL 继续抓取。批量工具不会因为一个失败
 而整体抛错，也不会自动重试。
 
-当前不实现自动重试、退避、熔断或多级 fallback 链。
+当前不实现自动重试、退避、熔断、多级 fallback 链或按内容质量自动换后端。
 
-## 10. 测试
+## 12. 测试
 
 `test/web-fetch.test.ts` 使用本地 HTTP 服务，不访问真实 API：
 
-- DeepSeek Fetch 的 Authorization、路径和 body 正确；
-- DeepSeek `title` / `content` 映射和 `max_chars` 截断正确；
+- DeepSeek Fetch 的 Authorization、路径和 body；
+- DeepSeek `title` / `content` 映射和 `max_chars` 截断；
+- Tavily Extract 的 Bearer header、`/extract` 路径、body 和正文映射；
+- Tavily `failed_results` 时切到 HTTP fallback；
+- Serper Scrape 的 `X-API-KEY` header、`{ url, includeMarkdown: true }` body
+  和 Markdown/元数据映射；
 - DeepSeek 可重试失败后切到 HTTP 后端；
 - DeepSeek 不可重试失败（如 404）不触发 fallback；
 - `FallbackFetchBackend` 不处理不可重试错误；
@@ -423,10 +484,9 @@ provider 未注册 → 返回不可重试的 FetchError
 - `web_fetch_many` 拒绝空 URL 列表、超过 10 个 URL 和非字符串 filter；
 - 非 http(s)、非法 URL、带凭据 URL 和未知 provider 会被工具层拒绝。
 
-真实站点和真实 DeepSeek Fetch 只做手动 smoke test，避免网络和计费影响
-默认测试。
+真实站点和真实服务商调用只做手动 smoke test，避免网络和计费影响默认测试。
 
-## 11. 暂不做
+## 13. 暂不做
 
 - 多后端结果聚合；
 - 多级 fallback 链、重试次数、退避和熔断；
@@ -443,15 +503,17 @@ provider 未注册 → 返回不可重试的 FetchError
 跨页去重或定时调度时，应新增独立的 crawler/scheduler 插件，而不是继续扩展
 这个工具。
 
-## 12. 当前约定
+## 14. 当前约定
 
-- 当前标准 preset 使用 DeepSeek Fetch 主抓取、直接 HTTP fallback；
+- 标准 preset 使用 DeepSeek Fetch 主抓取、直接 HTTP fallback；
+- Tavily Extract 和 Serper Scrape 可按需显式选择；Serper 缺 key 时跳过；
 - DeepSeek Fetch 与 Search 共用 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`；
+  Tavily Extract 与 Search 共用 `TAVILY_API_KEY` / `TAVILY_BASE_URL`；
 - `web_fetch` 接收单个 URL；`web_fetch_many` 接收 1–10 个 URL，按顺序抓取；
 - `web_fetch_many` 的 `filter` 是纯文本行过滤，匹配行加前一行，并输出逐页和
   总计匹配数；
 - 显式 `provider` 跳过 fallback；不指定时使用 preset 的主/备 provider；
-- HTTP 后端返回纯文本和 next/last 分页提示；DeepSeek 后端返回 Markdown，
+- HTTP 后端返回纯文本和 next/last 分页提示；其余后端返回 Markdown/纯文本，
   通常没有分页提示且可能丢字段；
 - 批量工具不自动跟随分页，分页 URL 由模型根据 `Last page` 或页面规则组织；
 - 单次提问受 AgentLoop 的 24 轮上限；23 页列表用 `web_fetch_many` 约 3 次

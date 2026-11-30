@@ -65,30 +65,31 @@ cp .env.example .env
 
 ### 2.2 交互式 TUI
 
+编译后运行（推荐）：
+
+```sh
+pnpm build
+npm link      # 首次执行，注册全局 crawler 命令
+crawler       # 在项目目录直接启动 TUI
+```
+
 开发模式：
 
 ```sh
 pnpm dev --tui
 ```
 
-编译后运行：
-
-```sh
-pnpm build
-pnpm crawler --tui
-```
-
 启动后：
 
+- `crawler` 运行编译后的 `lib/main.js`，源码改动后需要重新 `pnpm build`；
 - `pnpm dev` 仍先执行 `tsc -b`，再通过 `tsx` 运行 `src/main.ts`；
-- `pnpm crawler` 运行 `lib/main.js`；
 - `--tui` 强制进入 TUI；
 - 无主题参数且 stdout 是 TTY 时，默认进入 TUI。
 
 ### 2.3 非交互式一次性任务
 
 ```sh
-pnpm crawler "2025 年 AI Agent 产品发布与融资"
+crawler "2025 年 AI Agent 产品发布与融资"
 ```
 
 有主题参数时进入一次性任务模式：
@@ -101,7 +102,7 @@ pnpm crawler "2025 年 AI Agent 产品发布与融资"
 建议同时支持输出到文件：
 
 ```sh
-pnpm crawler "主题" --out data/runs/20261116-153000-topic/report.md
+crawler "主题" --out data/runs/20261116-153000-topic/report.md
 ```
 
 ### 2.4 非交互式后台任务
@@ -113,7 +114,7 @@ pnpm crawler "主题" --out data/runs/20261116-153000-topic/report.md
 ```sh
 mkdir -p data/runs/20261116-153000-topic
 tmux new-session -d -s crawler \
-  'pnpm crawler "主题" --out data/runs/20261116-153000-topic/report.md \
+  'crawler "主题" --out data/runs/20261116-153000-topic/report.md \
    > data/runs/20261116-153000-topic/run.log 2>&1'
 ```
 
@@ -128,7 +129,7 @@ tail -f data/runs/20261116-153000-topic/run.log
 不装 tmux 时可以使用：
 
 ```sh
-nohup pnpm crawler "主题" \
+nohup crawler "主题" \
   --out data/runs/20261116-153000-topic/report.md \
   > data/runs/20261116-153000-topic/run.log 2>&1 &
 echo $!
@@ -330,7 +331,7 @@ src/app/
 
 一次性模式：
 
-- `pnpm crawler "主题"` 不启动 TUI，stdout 输出最终文本；
+- `crawler "主题"` 不启动 TUI，stdout 输出最终文本；
 - `--out` 能把报告写入指定路径；
 - 退出码符合 `0/1/2` 约定。
 
