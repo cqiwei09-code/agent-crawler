@@ -40,11 +40,13 @@ plugins:
   - id: web-fetch-service
     name: web-fetch-service
     config:
-      provider: deepseek
+      # http 通常最快（一次往返、无厂商渲染）；DeepSeek Fetch 实测最慢，
+      # 放在后面。tool-memory 会按类别和延迟继续调整这个顺序。
+      provider: http
       fallbacks:
         - tavily
+        - deepseek
         - serper
-        - http
 
   - id: web-fetch-deepseek
     name: web-fetch-deepseek

@@ -75,9 +75,11 @@ Serper 缺少密钥时只警告并跳过，不影响启动。模型也可在单�
 中显式指定 provider，显式选择会跳过质量排序。修改 preset 后需要重启 TUI；
 运行中的会话不会重新读取工具列表。
 
-`web_fetch` 同样由 preset 组合：当前按 DeepSeek Fetch → Tavily Extract →
-Serper Scrape → 直接 HTTP 的顺序尝试，只有可重试错误才前进到下一个后端。
-挂载 `tool-memory` 后，链顺序会按站点类别的历史成功率调整。DeepSeek Fetch 与 DeepSeek Search 共用
+`web_fetch` 同样由 preset 组合：当前按直接 HTTP → Tavily Extract →
+DeepSeek Fetch → Serper Scrape 的顺序尝试，只有可重试错误才前进到下一个后端。
+直接 HTTP 通常最快（实测 0.4–1.3 秒），DeepSeek Fetch 明显最慢（5–15 秒）。
+挂载 `tool-memory` 后，链顺序会按站点类别的历史成功率调整，分数接近时优先快的。
+DeepSeek Fetch 与 DeepSeek Search 共用
 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`；Tavily Extract 复用
 `TAVILY_API_KEY`，Serper Scrape 复用 `SERPER_API_KEY`。模型可在单次调用中
 指定 `provider: http`、`tavily`、`serper` 或 `deepseek`；显式选择会跳过

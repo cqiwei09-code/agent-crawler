@@ -204,10 +204,29 @@ preset 仍能启动。详见 [serper.md](serper.md)。
 
 | provider | 用途 | 链位置 | 密钥 |
 | --- | --- | --- | --- |
-| `deepseek` | DeepSeek Fetch | 第 1 位 | `DEEPSEEK_API_KEY` |
+| `http` | 直接 HTTP、HTML 转文本、分页链接 | 第 1 位 | 无 |
 | `tavily` | Tavily Extract | 第 2 位 | `TAVILY_API_KEY` |
-| `serper` | Serper Scrape | 第 3 位 | `SERPER_API_KEY` |
-| `http` | 直接 HTTP、HTML 转文本、分页链接 | 第 4 位 | 无 |
+| `deepseek` | DeepSeek Fetch | 第 3 位 | `DEEPSEEK_API_KEY` |
+| `serper` | Serper Scrape | 第 4 位 | `SERPER_API_KEY` |
+
+### 9.1 实测延迟（2026-12-03）
+
+同一台机器、同一批页面，各后端单次抓取耗时：
+
+| 页面 | `http` | `tavily` | `serper` | `deepseek` |
+| --- | --- | --- | --- | --- |
+| nodejs.org/en/about | 1273ms | 860ms | 1252ms | 15050ms |
+| Tavily API 文档 | 457ms | 975ms | 945ms | 5311ms |
+| 起点移动版章节 | 572ms | 1815ms | 2362ms | 6348ms |
+
+结论：
+
+- `http` 通常最快：一次网络往返，没有厂商的渲染和转换开销；
+- `deepseek` 明显最慢（5–15 秒），所以从链首降到最后；
+- 快不等于信息全：厂商返回的 Markdown 往往比 `http` 抽的纯文本长得多
+  （Tavily 文档页：`http` 13198 字符，`tavily` 92968 字符）。
+
+`tool-memory` 会按站点类别和延迟继续调整这个顺序，配置顺序只是起点。
 
 ## 10. 链式 fallback
 
@@ -311,11 +330,11 @@ ERROR: HTTP 404 ...
 - id: web-fetch-service
   name: web-fetch-service
   config:
-    provider: deepseek
+    provider: http
     fallbacks:
       - tavily
+      - deepseek
       - serper
-      - http
 ```
 
 规则：
@@ -360,7 +379,7 @@ ERROR: HTTP 404 ...
 
 ## 16. 当前约定
 
-- 标准 preset 按 DeepSeek → Tavily → Serper → HTTP 链式尝试；
+- 标准 preset 按 HTTP → Tavily → DeepSeek → Serper 链式尝试；
 - 只有可重试错误才前进到下一个后端；
 - 显式 provider 跳过链；
 - 工具只依赖 `ctx.webFetch`，不 import provider。
