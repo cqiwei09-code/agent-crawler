@@ -746,7 +746,7 @@ test('web_fetch records provider outcomes in tool memory', async () => {
     ctx.webFetch.register({
       name: 'good',
       async fetch() {
-        return { url: 'https://en.wikipedia.org/wiki/AI', title: 'AI', content: 'page body' }
+        return { url: 'https://en.wikipedia.org/wiki/AI', title: 'AI', content: 'x'.repeat(300) }
       },
     })
     ctx.webFetch.register({
@@ -832,6 +832,64 @@ test('web_fetch treats empty content as not useful but still returns it', async 
     const row = ctx.toolMemory.rows('web_fetch', 'general')[0]
     assert.equal(row?.entry.calls, 1)
     assert.equal(row?.entry.useful, 0)
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(dirname(file), { recursive: true, force: true })
+  }
+})
+
+test('web_fetch treats a navigation shell and a challenge page as not useful', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'crawler-fetch-mem-')), 'tool-memory.json')
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolMemoryService, { file })
+    await ctx.plugin(WebFetchService, { provider: 'shell' })
+    ctx.webFetch.register({
+      name: 'shell',
+      async fetch() {
+        return {
+          url: 'https://example.com/a',
+          title: 'Example',
+          content: 'Home\nProducts\nPricing\nBlog\nContact\nLogin',
+        }
+      },
+    })
+
+    await ctx.webFetch.fetch({ url: 'https://example.com/a' })
+    const shell = ctx.toolMemory.rows('web_fetch', 'general')[0]
+    assert.equal(shell?.entry.calls, 1)
+    assert.equal(shell?.entry.useful, 0)
+
+    await ctx.webFetch.fetch({ url: 'https://example.com/b' })
+    const challenge = ctx.toolMemory.rows('web_fetch', 'general')[0]
+    assert.equal(challenge?.entry.calls, 2)
+    assert.equal(challenge?.entry.useful, 0)
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(dirname(file), { recursive: true, force: true })
+  }
+})
+
+test('web_fetch treats a real page as useful and a challenge page as not useful', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'crawler-fetch-mem-')), 'tool-memory.json')
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolMemoryService, { file })
+    await ctx.plugin(WebFetchService, { provider: 'real' })
+    ctx.webFetch.register({
+      name: 'real',
+      async fetch() {
+        return {
+          url: 'https://example.com/article',
+          title: 'Article',
+          content: 'x'.repeat(300),
+        }
+      },
+    })
+
+    await ctx.webFetch.fetch({ url: 'https://example.com/article' })
+    const real = ctx.toolMemory.rows('web_fetch', 'general')[0]
+    assert.equal(real?.entry.useful, 1)
   } finally {
     await ctx.fiber.dispose()
     await rm(dirname(file), { recursive: true, force: true })

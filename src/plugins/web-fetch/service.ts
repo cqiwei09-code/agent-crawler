@@ -21,6 +21,33 @@ export interface Config {
 /** Memory tool id used for provider experience. */
 const MEMORY_TOOL = 'web_fetch'
 
+/** Content shorter than this is treated as a shell page. */
+const MIN_USEFUL_CHARS = 200
+
+/**
+ * Challenge and error phrases that mean the page is not the target content.
+ *
+ * Kept deliberately short: a false positive would mark a real page as failed.
+ */
+const CHALLENGE_PATTERN = /verifying your browser|checking your browser|just a moment|access denied|captcha|enable javascript|请开启javascript|访问过于频繁|安全验证/i
+
+/**
+ * Decide whether a fetched page is usable for the memory counters.
+ *
+ * The old signal was "content is not empty", which counted a JavaScript shell
+ * that only returned navigation as a success. That inflated slow backends'
+ * scores and pushed them to the front of the chain.
+ *
+ * This is still a shape check, not a quality judgment: it only rejects pages
+ * that are clearly not the target content.
+ */
+export function isUsefulContent(content: string): boolean {
+  const text = content.trim()
+  if (text.length < MIN_USEFUL_CHARS) return false
+  if (CHALLENGE_PATTERN.test(text)) return false
+  return true
+}
+
 /**
  * Coarse site category used by the memory counters.
  *
@@ -96,8 +123,9 @@ export class WebFetchService extends Service {
   /**
    * Wrap one backend so each attempt updates the memory.
    *
-   * `useful` means "returned a non-empty page". This is deliberately weak: the
-   * memory should not guess content quality, only whether the backend worked.
+   * `useful` means the backend returned the page content, not just a shell.
+   * It stays a shape check — see {@link isUsefulContent} — so the memory never
+   * claims to judge semantic quality.
    */
   private observed(name: string, backend: FetchBackend, category: string): FetchBackend {
     const memory = this.memory()
@@ -109,7 +137,7 @@ export class WebFetchService extends Service {
         try {
           const result = await backend.fetch(request)
           await memory.record(MEMORY_TOOL, name, category, {
-            useful: result.content.trim() !== '',
+            useful: isUsefulContent(result.content),
             latencyMs: performance.now() - startedAt,
           })
           return result
