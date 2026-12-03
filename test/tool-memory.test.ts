@@ -88,6 +88,45 @@ test('tool memory score needs evidence and rank falls back to input order', asyn
   }
 })
 
+test('tool memory prefers the faster option when scores are close', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'crawler-mem-')), 'tool-memory.json')
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolMemoryService, { file })
+    // Same success rate, very different latency: 5 useful calls each.
+    for (let index = 0; index < 5; index++) {
+      await ctx.toolMemory.record('web_fetch', 'slow', 'general', { useful: true, latencyMs: 8000 })
+      await ctx.toolMemory.record('web_fetch', 'fast', 'general', { useful: true, latencyMs: 400 })
+    }
+
+    assert.deepEqual(
+      ctx.toolMemory.rank('web_fetch', 'general', ['slow', 'fast']),
+      ['fast', 'slow'],
+    )
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('tool memory still prefers a clearly better option over a faster one', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'crawler-mem-')), 'tool-memory.json')
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolMemoryService, { file })
+    for (let index = 0; index < 10; index++) {
+      await ctx.toolMemory.record('web_fetch', 'reliable', 'general', { useful: true, latencyMs: 3000 })
+      await ctx.toolMemory.record('web_fetch', 'flaky', 'general', { useful: false, latencyMs: 100 })
+    }
+
+    assert.deepEqual(
+      ctx.toolMemory.rank('web_fetch', 'general', ['flaky', 'reliable']),
+      ['reliable', 'flaky'],
+    )
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
 test('tool memory marks an approximate repeat as retried', async () => {
   const file = join(await mkdtemp(join(tmpdir(), 'crawler-mem-')), 'tool-memory.json')
   const ctx = new Context()
