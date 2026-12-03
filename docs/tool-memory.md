@@ -133,7 +133,7 @@ score = (rate * calls + 0.5 * 2) / (calls + 2)
 
 - `option` = provider；
 - `category` = `wiki` / `code` / `news` / `docs` / `general`，按域名判断；
-- `useful` = 返回了非空正文；
+- `useful` = 正文不少于 200 字符且未命中挑战页关键词（`isUsefulContent()`）；
 - 抛错 = `recordFailure`；
 - 链顺序按学习分数重排，没证据时保持配置顺序。
 
@@ -189,7 +189,7 @@ score = (rate * calls + 0.5 * 2) / (calls + 2)
 
 - 成功记为 useful，失败记为 failure；
 - 常失败的后端会被排到链尾；
-- 空正文记为 not useful，但仍原样返回。
+- 空正文、导航空壳页和挑战页记为 not useful，但仍原样返回。
 
 ## 9. 暂不做
 

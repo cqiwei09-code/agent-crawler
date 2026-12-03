@@ -204,25 +204,54 @@ preset 仍能启动。详见 [serper.md](serper.md)。
 
 | provider | 用途 | 链位置 | 密钥 |
 | --- | --- | --- | --- |
-| `deepseek` | DeepSeek Fetch | 第 1 位 | `DEEPSEEK_API_KEY` |
-| `tavily` | Tavily Extract | 第 2 位 | `TAVILY_API_KEY` |
-| `serper` | Serper Scrape | 第 3 位 | `SERPER_API_KEY` |
-| `http` | 直接 HTTP、HTML 转文本、分页链接 | 第 4 位 | 无 |
+| `tavily` | Tavily Extract | 第 1 位 | `TAVILY_API_KEY` |
+| `deepseek` | DeepSeek Fetch | 第 2 位 | `DEEPSEEK_API_KEY` |
+| `http` | 直接 HTTP、HTML 转文本、分页链接 | 第 3 位 | 无 |
+| `serper` | Serper Scrape | 第 4 位 | `SERPER_API_KEY` |
+
+### 9.1 实测延迟与正文完整度（2026-12-03）
+
+5 个页面，每页每后端跑 3 次取中位数：
+
+| 后端 | 中位耗时 | 中位正文 | 可用率 |
+| --- | --- | --- | --- |
+| `deepseek` | 130ms | 3689 | 12/15 |
+| `http` | 253ms | 5870 | 12/15 |
+| `tavily` | 660ms | 6121 | **15/15** |
+| `serper` | 2584ms | 5298 | 15/15 |
+
+单页对比（正文占比，以最全的为 100%）：
+
+| 页面 | `http` | `deepseek` | `tavily` |
+| --- | --- | --- | --- |
+| Tavily API 文档 | 13198（14%） | 83366（90%） | 92968（100%） |
+| Wikipedia | 0（失败） | 0（失败） | 89785 |
+| 起点移动版章节 | 2876（93%） | 3082（100%） | 2653（86%） |
+
+结论：
+
+- `tavily` 成功率最高、正文最全，所以排第一；
+- `deepseek` 最快（约 130ms），但和 `http` 一样在 JavaScript 站点上返回空；
+- `serper` 明显慢（2.6 秒）且正文偏少，排最后；
+- 快不等于全：同一页面不同后端正文量可能相差 7 倍。
+
+`tool-memory` 会按站点类别和延迟继续调整这个顺序，配置顺序只是起点。
 
 ## 10. 链式 fallback
 
 ```text
 按 provider + fallbacks 顺序逐个尝试
-  成功 → 立即返回
+  成功且正文 ≥ 800 字符 → 立即返回
+  成功但正文不足 → 记为候选，继续下一个
   可重试失败 → 下一个
   不可重试失败 → 直接报错
-全部失败 → 返回最后一个错误
+全部尝试完 → 返回最长的候选，或最后一个错误
 ```
 
 关键点：
 
 - 串行，不是并发；一次抓取最多一个后端成功返回；
-- 成功就停，后面的后端不会调用；
+- 正文够长就停；正文偏短会继续尝试，最后取最长的那个；
 - 显式 `provider` 只调那一个，不进链；
 - `fallbacks` 重复的 provider 只保留第一次。
 
@@ -244,7 +273,16 @@ DeepSeek 的 404 是特例：它的含义是"这家读不到这个页面"，不�
 
 挂载 [tool-memory](tool-memory.md) 时，每次抓取都会记录成功/失败；链顺序按
 站点类别（`wiki` / `code` / `news` / `docs` / `general`）的学习分数重排。
-`useful` 只表示"返回了非空正文"，不判断内容质量。
+
+`useful` 由 `isUsefulContent()` 判定，是形状检查而不是质量判断：
+
+- 去空白后正文少于 200 字符 → 判为失败（空壳页）；
+- 命中挑战页/反爬关键词（`captcha`、`enable javascript`、`安全验证` 等）→ 判为失败；
+- 其余记为成功。
+
+旧的判定是"内容非空"，会把只返回导航栏的 JavaScript 空壳页算成成功，
+导致慢后端（如 Serper Scrape，平均约 7.9 秒）的分数虚高并被排到链首。
+判定仍然保守：它只排除明显不是目标正文的页面，不判断语义相关性。
 
 ## 11. 工具定义
 
@@ -302,11 +340,11 @@ ERROR: HTTP 404 ...
 - id: web-fetch-service
   name: web-fetch-service
   config:
-    provider: deepseek
+    provider: tavily
     fallbacks:
-      - tavily
-      - serper
+      - deepseek
       - http
+      - serper
 ```
 
 规则：
@@ -351,7 +389,7 @@ ERROR: HTTP 404 ...
 
 ## 16. 当前约定
 
-- 标准 preset 按 DeepSeek → Tavily → Serper → HTTP 链式尝试；
-- 只有可重试错误才前进到下一个后端；
+- 标准 preset 按 Tavily → DeepSeek → HTTP → Serper 链式尝试；
+- 可重试错误或正文不足 800 字符时前进到下一个后端；
 - 显式 provider 跳过链；
 - 工具只依赖 `ctx.webFetch`，不 import provider。

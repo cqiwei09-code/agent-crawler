@@ -27,6 +27,13 @@ const PRIOR_SAMPLES = 2
 const RECENT_QUERIES = 5
 /** Jaccard similarity above which two queries count as the same search. */
 const RETRY_SIMILARITY = 0.6
+/**
+ * Score gap below which two options count as equally good.
+ *
+ * Inside the window, ranking prefers the faster option: a backend that is
+ * slightly better but several times slower should not block the chain.
+ */
+const LATENCY_TIE_WINDOW = 0.1
 
 /** Split text into terms, or CJK bigrams when it has no spaces. */
 function termsOf(text: string): string[] {
@@ -170,12 +177,28 @@ export class ToolMemoryService extends Service {
 
   /** Options ranked by learned score for one tool and category. */
   rank(tool: string, category: string, options: readonly string[]): string[] {
-    const scored = options.map((option, index) => ({
-      option,
-      index,
-      score: this.score(tool, option, category) ?? DEFAULT_QUALITY,
-    }))
-    scored.sort((left, right) => right.score - left.score || left.index - right.index)
+    const scored = options.map((option, index) => {
+      const entry = this.memory.tools[tool]?.[option]?.[category]
+      return {
+        option,
+        index,
+        score: this.score(tool, option, category) ?? DEFAULT_QUALITY,
+        // Average latency is only used to break ties between similar scores.
+        latency: entry === undefined || entry.calls === 0
+          ? undefined
+          : entry.totalLatencyMs / entry.calls,
+      }
+    })
+    scored.sort((left, right) => {
+      // Scores within the tie window count as equal; the faster backend wins.
+      const scoreGap = right.score - left.score
+      if (Math.abs(scoreGap) > LATENCY_TIE_WINDOW) return scoreGap
+      if (left.latency !== undefined && right.latency !== undefined) {
+        return left.latency - right.latency || left.index - right.index
+      }
+      // No latency evidence: fall back to the score, then the configured order.
+      return scoreGap || left.index - right.index
+    })
     return scored.map((item) => item.option)
   }
 

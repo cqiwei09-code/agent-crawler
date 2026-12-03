@@ -40,11 +40,13 @@ plugins:
   - id: web-fetch-service
     name: web-fetch-service
     config:
-      provider: deepseek
+      # Tavily 实测成功率最高（15/15）且正文最全；DeepSeek 最快（约 130ms）
+      # 但 JS 站会失败，作为第二道。正文不足 800 字符时链会继续尝试。
+      provider: tavily
       fallbacks:
-        - tavily
-        - serper
+        - deepseek
         - http
+        - serper
 
   - id: web-fetch-deepseek
     name: web-fetch-deepseek

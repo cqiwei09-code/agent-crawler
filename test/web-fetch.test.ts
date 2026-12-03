@@ -333,6 +333,69 @@ test('FallbackFetchBackend does not fall back on non-retryable errors', async ()
   assert.equal(secondaryCalls, 0)
 })
 
+test('FallbackFetchBackend keeps trying when a page is too short', async () => {
+  const calls: string[] = []
+  const short: FetchBackend = {
+    name: 'short',
+    async fetch() {
+      calls.push('short')
+      return { url: 'https://example.com', title: 'Shell', content: 'nav '.repeat(20) }
+    },
+  }
+  const full: FetchBackend = {
+    name: 'full',
+    async fetch() {
+      calls.push('full')
+      return { url: 'https://example.com', title: 'Article', content: 'x'.repeat(900) }
+    },
+  }
+
+  const result = await new FallbackFetchBackend([short, full]).fetch({ url: 'https://example.com' })
+  assert.deepEqual(calls, ['short', 'full'])
+  assert.equal(result.title, 'Article')
+})
+
+test('FallbackFetchBackend returns the longest short page when none is complete', async () => {
+  const shorter: FetchBackend = {
+    name: 'shorter',
+    async fetch() {
+      return { url: 'https://example.com', title: 'A', content: 'a'.repeat(300) }
+    },
+  }
+  const longer: FetchBackend = {
+    name: 'longer',
+    async fetch() {
+      return { url: 'https://example.com', title: 'B', content: 'b'.repeat(600) }
+    },
+  }
+
+  const result = await new FallbackFetchBackend([shorter, longer]).fetch({ url: 'https://example.com' })
+  assert.equal(result.title, 'B')
+  assert.equal(result.content.length, 600)
+})
+
+test('FallbackFetchBackend stops at the first complete page', async () => {
+  const calls: string[] = []
+  const complete: FetchBackend = {
+    name: 'complete',
+    async fetch() {
+      calls.push('complete')
+      return { url: 'https://example.com', title: 'Full', content: 'x'.repeat(900) }
+    },
+  }
+  const later: FetchBackend = {
+    name: 'later',
+    async fetch() {
+      calls.push('later')
+      return { url: 'https://example.com', title: 'Later', content: 'y'.repeat(2000) }
+    },
+  }
+
+  const result = await new FallbackFetchBackend([complete, later]).fetch({ url: 'https://example.com' })
+  assert.deepEqual(calls, ['complete'])
+  assert.equal(result.title, 'Full')
+})
+
 test('web_fetch extracts the title and body from HTML via the HTTP backend', async () => {
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -746,7 +809,7 @@ test('web_fetch records provider outcomes in tool memory', async () => {
     ctx.webFetch.register({
       name: 'good',
       async fetch() {
-        return { url: 'https://en.wikipedia.org/wiki/AI', title: 'AI', content: 'page body' }
+        return { url: 'https://en.wikipedia.org/wiki/AI', title: 'AI', content: 'x'.repeat(900) }
       },
     })
     ctx.webFetch.register({
@@ -800,7 +863,7 @@ test('web_fetch reorders the chain from learned failures', async () => {
         name: 'secondary',
         async fetch() {
           calls.push('secondary')
-          return { url: 'https://en.wikipedia.org/wiki/AI', title: 'AI', content: 'body' }
+          return { url: 'https://en.wikipedia.org/wiki/AI', title: 'AI', content: 'x'.repeat(900) }
         },
       })
 
@@ -832,6 +895,64 @@ test('web_fetch treats empty content as not useful but still returns it', async 
     const row = ctx.toolMemory.rows('web_fetch', 'general')[0]
     assert.equal(row?.entry.calls, 1)
     assert.equal(row?.entry.useful, 0)
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(dirname(file), { recursive: true, force: true })
+  }
+})
+
+test('web_fetch treats a navigation shell and a challenge page as not useful', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'crawler-fetch-mem-')), 'tool-memory.json')
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolMemoryService, { file })
+    await ctx.plugin(WebFetchService, { provider: 'shell' })
+    ctx.webFetch.register({
+      name: 'shell',
+      async fetch() {
+        return {
+          url: 'https://example.com/a',
+          title: 'Example',
+          content: 'Home\nProducts\nPricing\nBlog\nContact\nLogin',
+        }
+      },
+    })
+
+    await ctx.webFetch.fetch({ url: 'https://example.com/a' })
+    const shell = ctx.toolMemory.rows('web_fetch', 'general')[0]
+    assert.equal(shell?.entry.calls, 1)
+    assert.equal(shell?.entry.useful, 0)
+
+    await ctx.webFetch.fetch({ url: 'https://example.com/b' })
+    const challenge = ctx.toolMemory.rows('web_fetch', 'general')[0]
+    assert.equal(challenge?.entry.calls, 2)
+    assert.equal(challenge?.entry.useful, 0)
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(dirname(file), { recursive: true, force: true })
+  }
+})
+
+test('web_fetch treats a real page as useful and a challenge page as not useful', async () => {
+  const file = join(await mkdtemp(join(tmpdir(), 'crawler-fetch-mem-')), 'tool-memory.json')
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolMemoryService, { file })
+    await ctx.plugin(WebFetchService, { provider: 'real' })
+    ctx.webFetch.register({
+      name: 'real',
+      async fetch() {
+        return {
+          url: 'https://example.com/article',
+          title: 'Article',
+          content: 'x'.repeat(300),
+        }
+      },
+    })
+
+    await ctx.webFetch.fetch({ url: 'https://example.com/article' })
+    const real = ctx.toolMemory.rows('web_fetch', 'general')[0]
+    assert.equal(real?.entry.useful, 1)
   } finally {
     await ctx.fiber.dispose()
     await rm(dirname(file), { recursive: true, force: true })
