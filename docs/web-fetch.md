@@ -204,27 +204,36 @@ preset 仍能启动。详见 [serper.md](serper.md)。
 
 | provider | 用途 | 链位置 | 密钥 |
 | --- | --- | --- | --- |
-| `http` | 直接 HTTP、HTML 转文本、分页链接 | 第 1 位 | 无 |
-| `tavily` | Tavily Extract | 第 2 位 | `TAVILY_API_KEY` |
-| `deepseek` | DeepSeek Fetch | 第 3 位 | `DEEPSEEK_API_KEY` |
+| `tavily` | Tavily Extract | 第 1 位 | `TAVILY_API_KEY` |
+| `deepseek` | DeepSeek Fetch | 第 2 位 | `DEEPSEEK_API_KEY` |
+| `http` | 直接 HTTP、HTML 转文本、分页链接 | 第 3 位 | 无 |
 | `serper` | Serper Scrape | 第 4 位 | `SERPER_API_KEY` |
 
-### 9.1 实测延迟（2026-12-03）
+### 9.1 实测延迟与正文完整度（2026-12-03）
 
-同一台机器、同一批页面，各后端单次抓取耗时：
+5 个页面，每页每后端跑 3 次取中位数：
 
-| 页面 | `http` | `tavily` | `serper` | `deepseek` |
-| --- | --- | --- | --- | --- |
-| nodejs.org/en/about | 1273ms | 860ms | 1252ms | 15050ms |
-| Tavily API 文档 | 457ms | 975ms | 945ms | 5311ms |
-| 起点移动版章节 | 572ms | 1815ms | 2362ms | 6348ms |
+| 后端 | 中位耗时 | 中位正文 | 可用率 |
+| --- | --- | --- | --- |
+| `deepseek` | 130ms | 3689 | 12/15 |
+| `http` | 253ms | 5870 | 12/15 |
+| `tavily` | 660ms | 6121 | **15/15** |
+| `serper` | 2584ms | 5298 | 15/15 |
+
+单页对比（正文占比，以最全的为 100%）：
+
+| 页面 | `http` | `deepseek` | `tavily` |
+| --- | --- | --- | --- |
+| Tavily API 文档 | 13198（14%） | 83366（90%） | 92968（100%） |
+| Wikipedia | 0（失败） | 0（失败） | 89785 |
+| 起点移动版章节 | 2876（93%） | 3082（100%） | 2653（86%） |
 
 结论：
 
-- `http` 通常最快：一次网络往返，没有厂商的渲染和转换开销；
-- `deepseek` 明显最慢（5–15 秒），所以从链首降到最后；
-- 快不等于信息全：厂商返回的 Markdown 往往比 `http` 抽的纯文本长得多
-  （Tavily 文档页：`http` 13198 字符，`tavily` 92968 字符）。
+- `tavily` 成功率最高、正文最全，所以排第一；
+- `deepseek` 最快（约 130ms），但和 `http` 一样在 JavaScript 站点上返回空；
+- `serper` 明显慢（2.6 秒）且正文偏少，排最后；
+- 快不等于全：同一页面不同后端正文量可能相差 7 倍。
 
 `tool-memory` 会按站点类别和延迟继续调整这个顺序，配置顺序只是起点。
 
@@ -232,16 +241,17 @@ preset 仍能启动。详见 [serper.md](serper.md)。
 
 ```text
 按 provider + fallbacks 顺序逐个尝试
-  成功 → 立即返回
+  成功且正文 ≥ 800 字符 → 立即返回
+  成功但正文不足 → 记为候选，继续下一个
   可重试失败 → 下一个
   不可重试失败 → 直接报错
-全部失败 → 返回最后一个错误
+全部尝试完 → 返回最长的候选，或最后一个错误
 ```
 
 关键点：
 
 - 串行，不是并发；一次抓取最多一个后端成功返回；
-- 成功就停，后面的后端不会调用；
+- 正文够长就停；正文偏短会继续尝试，最后取最长的那个；
 - 显式 `provider` 只调那一个，不进链；
 - `fallbacks` 重复的 provider 只保留第一次。
 
@@ -330,10 +340,10 @@ ERROR: HTTP 404 ...
 - id: web-fetch-service
   name: web-fetch-service
   config:
-    provider: http
+    provider: tavily
     fallbacks:
-      - tavily
       - deepseek
+      - http
       - serper
 ```
 
@@ -379,7 +389,7 @@ ERROR: HTTP 404 ...
 
 ## 16. 当前约定
 
-- 标准 preset 按 HTTP → Tavily → DeepSeek → Serper 链式尝试；
-- 只有可重试错误才前进到下一个后端；
+- 标准 preset 按 Tavily → DeepSeek → HTTP → Serper 链式尝试；
+- 可重试错误或正文不足 800 字符时前进到下一个后端；
 - 显式 provider 跳过链；
 - 工具只依赖 `ctx.webFetch`，不 import provider。

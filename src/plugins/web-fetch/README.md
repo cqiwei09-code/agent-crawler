@@ -39,10 +39,10 @@ GET  {目标 URL}（直接 HTTP）
 - id: web-fetch-service
   name: web-fetch-service
   config:
-    provider: http
+    provider: tavily
     fallbacks:
-      - tavily
       - deepseek
+      - http
       - serper
 
 - id: web-fetch-deepseek
