@@ -126,3 +126,57 @@ test('agent conversation keeps history across questions', async () => {
     await ctx.fiber.dispose()
   }
 })
+
+test('ask attaches queued images to the user message', async () => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { AgentLoop } = await import('../src/core/agent-loop/index.ts')
+  const { LlmService } = await import('../src/core/llm/index.ts')
+  const { SessionStore } = await import('../src/core/session/index.ts')
+  const { SystemPrompt } = await import('../src/core/system-prompt/index.ts')
+  const { ToolRegistry } = await import('../src/core/tools/registry.ts')
+
+  let seen: Array<{ role: string; content: unknown }> = []
+  const ctx = new Context()
+  try {
+    await ctx.plugin(LlmService)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(AgentLoop)
+
+    // Capture the request the loop sends.
+    const original = ctx.llm.complete.bind(ctx.llm)
+    ;(ctx.llm as unknown as { complete: typeof original }).complete = async (request) => {
+      seen = request.messages.map((m) => ({ role: m.role, content: m.content }))
+      return original(request)
+    }
+    ctx.llm.registerAdapter({
+      provider: 'fake',
+      async complete() {
+        return { content: [{ type: 'text', text: 'ok' }], finishReason: { kind: 'stop' } }
+      },
+    })
+
+    const conversation = ctx.agentLoop.open({ provider: 'fake', model: 'm' })
+    try {
+      await conversation.ask('what is this', {
+        images: [{
+          attachmentId: 'sha256:' + 'a'.repeat(64) as never,
+          mediaType: 'image/png',
+          bytes: 4,
+          width: 1,
+          height: 1,
+        }],
+      })
+    } finally {
+      conversation.close()
+    }
+
+    const user = seen.find((m) => m.role === 'user')
+    const blocks = user?.content as Array<Record<string, unknown>>
+    assert.equal(blocks[0]?.type, 'text')
+    assert.equal(blocks[1]?.type, 'image')
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

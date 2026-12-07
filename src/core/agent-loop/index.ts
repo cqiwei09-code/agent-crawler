@@ -16,6 +16,7 @@ import type {
   ToolCallBlock,
   ToolSchema,
 } from '../llm/index.ts'
+import type { ImageAttachmentRef } from '../attachment/index.ts'
 import type { Session } from '../session/index.ts'
 import type {} from '../session/index.ts'
 import type {} from '../system-prompt/index.ts'
@@ -25,6 +26,12 @@ declare module '@deepseek-ai/cordis' {
   interface Context {
     agentLoop: AgentLoop
   }
+}
+
+/** Per-ask options: progress hooks plus optional images attached to the prompt. */
+export interface AskOptions extends RunOptions {
+  /** Image references to attach to this user message, in order. */
+  images?: readonly ImageAttachmentRef[]
 }
 
 /** Per-run hooks; used by the CLI to show progress. */
@@ -43,7 +50,7 @@ export interface AgentRoute {
 /** A live session that answers one or more questions with shared history. */
 export interface AgentConversation {
   /** Ask one question; earlier questions and answers stay model-visible. */
-  ask(question: string, options?: RunOptions): Promise<string>
+  ask(question: string, options?: AskOptions): Promise<string>
   /** Detach the session. Later `ask` calls reject. */
   close(): void
 }
@@ -128,7 +135,7 @@ export class AgentLoop extends Service {
    * @param options - provider/model route, cancellation, and progress hooks.
    * @returns the final assistant text.
    */
-  async run(question: string, options: RunOptions & AgentRoute): Promise<string> {
+  async run(question: string, options: AskOptions & AgentRoute): Promise<string> {
     const conversation = this.open(options)
     try {
       return await conversation.ask(question, options)
@@ -143,11 +150,15 @@ export class AgentLoop extends Service {
     turn: number,
     question: string,
     route: AgentRoute,
-    options: RunOptions,
+    options: AskOptions,
     tools: readonly ToolSchema[],
   ): Promise<string> {
+    const images = options.images ?? []
     session.append('user/message', createUserMessage({
-      content: [{ type: 'text', text: question }],
+      content: [
+        { type: 'text', text: question },
+        ...images.map((attachment) => ({ type: 'image' as const, attachment })),
+      ],
       source: { kind: 'user' },
     }), { surfaceOp: 'append' })
 

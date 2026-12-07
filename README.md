@@ -95,6 +95,13 @@ fallback。
 
 CLI 会自动读取工作目录下的 `.env`。
 
+TUI 里用 `/image <path>` 把本地图片加入下一条消息，可以直接让模型看图：
+
+```text
+/image data/photo.png
+这张图里是什么？
+```
+
 ## Core 分层
 
 `src/core` 按 DeepSeek Harness Core 的结构分阶段搭建：第一阶段参考或复制

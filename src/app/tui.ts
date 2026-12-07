@@ -17,6 +17,8 @@ import {
   type SelectListTheme,
 } from '@mariozechner/pi-tui'
 import type { AgentService } from '../core/agent/index.ts'
+import { admitEncodedImages } from '../core/attachment/index.ts'
+import type { AttachmentStore, ImageAttachmentRef } from '../core/attachment/index.ts'
 import type { WebSearchService } from '../plugins/websearch/service.ts'
 
 const colorEnabled = process.env.NO_COLOR === undefined
@@ -62,7 +64,7 @@ const markdownTheme: MarkdownTheme = {
 }
 
 const VERSION = '0.1.0'
-const COMMANDS = ['/help', '/status', '/session', '/model', '/copy', '/clear', '/exit']
+const COMMANDS = ['/help', '/status', '/session', '/model', '/image', '/copy', '/clear', '/exit']
 
 /** Shorten the working directory under the user's home directory. */
 function displayPath(cwd: string): string {
@@ -268,8 +270,50 @@ function formatSearchStats(search: WebSearchService): string {
   return lines.length === 0 ? '  no calls recorded yet' : lines.join('\n')
 }
 
+/** Prefix a prompt with the count of queued images. */
+function imagesPreview(question: string, images: readonly ImageAttachmentRef[]): string {
+  return images.length === 0
+    ? question
+    : `[${images.length} image(s)] ${question}`
+}
+
+/**
+ * Load one local image through the attachment seam.
+ *
+ * The TUI only queues references; the image reaches the model on the next
+ * `ask()` call, so a user can attach several images before sending.
+ */
+async function queueImage(path: string, attachments: AttachmentStore): Promise<ImageAttachmentRef> {
+  const { readFile, stat } = await import('node:fs/promises')
+  const { resolve } = await import('node:path')
+  const absolute = resolve(process.cwd(), path)
+  const info = await stat(absolute)
+  if (!info.isFile()) throw new Error(`not a file: ${path}`)
+
+  const lower = path.toLowerCase()
+  const mediaType = lower.endsWith('.png') ? 'image/png'
+    : lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'image/jpeg'
+    : lower.endsWith('.webp') ? 'image/webp'
+    : lower.endsWith('.gif') ? 'image/gif'
+    : undefined
+  if (mediaType === undefined) throw new Error('expected .png/.jpg/.jpeg/.webp/.gif')
+
+  const data = await readFile(absolute)
+  const [ref] = await admitEncodedImages(attachments, [{
+    mediaType,
+    data: data.toString('base64'),
+    name: path,
+  }])
+  if (ref === undefined) throw new Error('image was not stored')
+  return ref
+}
+
 /** Open the interactive chat UI and resolve when the user exits. */
-export async function runTui(agent: AgentService, search?: WebSearchService): Promise<void> {
+export async function runTui(
+  agent: AgentService,
+  search?: WebSearchService,
+  attachments?: AttachmentStore,
+): Promise<void> {
   const conversation = agent.open()
   const terminal = new ProcessTerminal()
   const tui = new TUI(terminal)
@@ -279,6 +323,8 @@ export async function runTui(agent: AgentService, search?: WebSearchService): Pr
 
   let running = false
   let closed = false
+  /** Images queued for the next prompt; sent with it, then cleared. */
+  let pendingImages: ImageAttachmentRef[] = []
   let controller: AbortController | undefined
   let resolveDone: (() => void) | undefined
   let lastAnswer = ''
@@ -312,7 +358,9 @@ export async function runTui(agent: AgentService, search?: WebSearchService): Pr
 
   const command = (text: string): boolean => {
     if (!text.startsWith('/')) return false
-    switch (text) {
+    // /image takes an argument; every other command is a bare word.
+    const head = text.split(/\s+/, 1)[0] ?? text
+    switch (head) {
       case '/help':
         addText([
           'Commands:',
@@ -320,6 +368,7 @@ export async function runTui(agent: AgentService, search?: WebSearchService): Pr
           '  /status    show provider/model and tool status',
           '  /session   show the current session',
           '  /model     show the current provider/model',
+          '  /image     queue a local image for the next prompt (/image <path>)',
           '  /copy      copy the latest assistant answer',
           '  /clear     clear the transcript',
           '  /exit      exit',
@@ -337,6 +386,24 @@ export async function runTui(agent: AgentService, search?: WebSearchService): Pr
       case '/model':
         addText(`${bold('model')}  ${agent.provider} / ${agent.model}`)
         return true
+      case '/image': {
+        const target = text.slice('/image'.length).trim()
+        if (target === '') {
+          addText(dim('usage: /image <path-to-png-or-jpg>'))
+          return true
+        }
+        if (attachments === undefined) {
+          addText(`${red('error')} attachments are not mounted`)
+          return true
+        }
+        void queueImage(target, attachments).then((ref) => {
+          pendingImages.push(ref)
+          addText(`${green('✓')} queued ${ref.name ?? target} (${ref.width}x${ref.height}) — ${pendingImages.length} image(s) for the next prompt`)
+        }).catch((error: unknown) => {
+          addText(`${red('error')} ${error instanceof Error ? error.message : String(error)}`)
+        })
+        return true
+      }
       case '/copy':
         if (lastAnswer.length === 0) {
           addText(dim('nothing to copy yet'))
@@ -367,7 +434,9 @@ export async function runTui(agent: AgentService, search?: WebSearchService): Pr
 
     running = true
     editor.disableSubmit = true
-    transcript.addChild(new PromptCard(question))
+    const images = pendingImages
+    pendingImages = []
+    transcript.addChild(new PromptCard(imagesPreview(question, images)))
     const loader = new Loader(tui, purple, dim, 'Thinking...')
     transcript.addChild(loader)
     loader.start()
@@ -383,6 +452,7 @@ export async function runTui(agent: AgentService, search?: WebSearchService): Pr
     try {
       const answer = await conversation.ask(question, {
         signal: controller.signal,
+        images,
         onToolCall: (name, args) => {
           status.setTool(name)
           const row = new ToolCallRow(name, args)
