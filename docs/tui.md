@@ -147,6 +147,7 @@ echo $!
 /copy     复制最近一条回答
 /clear    清空当前 TUI 记录
 /model    查看当前 model
+/image    把本地图片加入下一条消息：/image data/photo.png
 /exit     退出
 ```
 
