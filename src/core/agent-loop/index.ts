@@ -182,13 +182,23 @@ export class AgentLoop extends Service {
           arguments: call.arguments,
         })
 
-        let output: string
+        let content: readonly ContentBlock[]
         let isError = false
+        let preview = ''
         try {
-          output = await this.ctx.tools.execute(call.name, call.arguments, options.signal)
+          const output = await this.ctx.tools.execute(call.name, call.arguments, options.signal)
+          if (typeof output === 'string') {
+            content = [{ type: 'text', text: output }]
+            preview = output
+          } else {
+            // Non-text output (for example an image) reaches the model as blocks.
+            content = output
+            preview = `[${output.map((block) => block.type).join(', ')}]`
+          }
         } catch (error) {
           isError = true
-          output = `Tool error: ${error instanceof Error ? error.message : String(error)}`
+          preview = `Tool error: ${error instanceof Error ? error.message : String(error)}`
+          content = [{ type: 'text', text: preview }]
         }
 
         session.append('tool/result', {
@@ -196,11 +206,11 @@ export class AgentLoop extends Service {
           step: round,
           message: createToolResultMessage({
             callId: call.id,
-            content: [{ type: 'text', text: output }],
+            content,
             isError,
           }),
         }, { surfaceOp: 'append' })
-        options.onToolResult?.(call.name, output)
+        options.onToolResult?.(call.name, preview)
       }
     }
 

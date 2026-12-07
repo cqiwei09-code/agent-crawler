@@ -1,5 +1,14 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
-import type { ToolSchema } from '../llm/index.ts'
+import type { ContentBlock, ToolSchema } from '../llm/index.ts'
+
+/**
+ * What a tool returns to the model.
+ *
+ * Most tools return text. A tool that produces model-visible non-text content,
+ * such as `read_image`, returns blocks instead, so the image reaches the model
+ * in the same turn.
+ */
+export type ToolOutput = string | readonly ContentBlock[]
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -18,10 +27,11 @@ export interface ToolDefinition {
   /**
    * Run the tool with already-parsed JSON arguments.
    *
-   * Return text for the model. Throw on failure; the agent turns the error
-   * into a tool result so the model can recover.
+   * Return text, or content blocks when the result is not plain text. Throw on
+   * failure; the agent turns the error into a tool result so the model can
+   * recover.
    */
-  execute(args: unknown, signal?: AbortSignal): Promise<string>
+  execute(args: unknown, signal?: AbortSignal): Promise<ToolOutput>
 }
 
 /**
@@ -68,7 +78,7 @@ export class ToolRegistry extends Service {
    * @param rawArguments - JSON string from the tool call.
    * @param signal - optional cancellation signal.
    */
-  async execute(name: string, rawArguments: string, signal?: AbortSignal): Promise<string> {
+  async execute(name: string, rawArguments: string, signal?: AbortSignal): Promise<ToolOutput> {
     const tool = this.definitions.get(name)
     if (!tool) throw new Error(`unknown tool: ${name}`)
 

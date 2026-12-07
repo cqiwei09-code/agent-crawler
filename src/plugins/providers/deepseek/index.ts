@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { OpenAICompatibleAdapter } from '../openai-compatible.ts'
+import { attachmentImageResolver, OpenAICompatibleAdapter } from '../openai-compatible.ts'
 
 /** Configuration accepted by the DeepSeek provider plugin. */
 export interface Config {
@@ -17,10 +17,12 @@ export const inject = ['llm']
 
 /** Install the DeepSeek provider on `ctx.llm`. */
 export function apply(ctx: Context, config: Config = {}): void {
+  const resolveImage = attachmentImageResolver(ctx)
   ctx.effect(() => ctx.llm.registerAdapter(new OpenAICompatibleAdapter({
     provider: 'deepseek',
     label: 'DeepSeek',
     ...(config.apiKey === undefined ? {} : { apiKey: config.apiKey }),
     baseURL: config.baseURL ?? 'https://api.deepseek.com',
+    resolveImage,
   })), 'llm:deepseek')
 }

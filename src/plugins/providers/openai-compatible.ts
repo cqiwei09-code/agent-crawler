@@ -1,3 +1,6 @@
+import { Buffer } from 'node:buffer'
+import type { Context } from '@deepseek-ai/cordis'
+import type { ImageAttachmentRef } from '../../core/attachment/index.ts'
 import { ToolCallId } from '../../core/llm/brand.ts'
 import type { Message } from '../../core/llm/message.ts'
 import type { ContentBlock, FinishReason, TokenUsage, ToolCallBlock, ToolSchema } from '../../core/llm/types.ts'
@@ -13,6 +16,8 @@ export interface OpenAICompatibleOptions {
   apiKey?: string
   /** API base URL; `/chat/completions` is appended. */
   baseURL: string
+  /** Resolve an image reference to a data URL; required only when images are sent. */
+  resolveImage?: ImageResolver
 }
 
 interface WireToolCall {
@@ -23,9 +28,14 @@ interface WireToolCall {
   }
 }
 
+/** One OpenAI content part: text or an inline image. */
+type WireContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
 interface WireMessage {
   role: string
-  content: string | null
+  content: string | WireContentPart[] | null
   tool_calls?: {
     id: string
     type: 'function'
@@ -98,12 +108,56 @@ function sanitizeSurrogates(text: string): string {
   return result
 }
 
+/** Resolve one image reference to a base64 data URL. */
+export type ImageResolver = (ref: ImageAttachmentRef) => Promise<string>
+
+/**
+ * Build an image resolver backed by the attachment seam.
+ *
+ * The seam is read lazily through reflection so a preset without attachments
+ * still loads; sending an image then fails with a clear message.
+ */
+export function attachmentImageResolver(ctx: Context): ImageResolver {
+  return async (ref) => {
+    const store = ctx.reflect.get('attachments') as
+      | { readImage(ref: ImageAttachmentRef): Promise<{ data: Uint8Array }> }
+      | undefined
+    if (store === undefined) throw new Error('attachments service is not mounted')
+    const stored = await store.readImage(ref)
+    return `data:${ref.mediaType};base64,${Buffer.from(stored.data).toString('base64')}`
+  }
+}
+
+/**
+ * Build the content of a user or system message.
+ *
+ * Text-only messages keep the plain-string form. A message with images becomes
+ * an OpenAI content-part array; each image is inlined as a data URL.
+ */
+async function userContent(
+  content: readonly ContentBlock[],
+  resolveImage: ImageResolver,
+): Promise<string | WireContentPart[]> {
+  const images = content.filter(
+    (block): block is Extract<ContentBlock, { type: 'image' }> => block.type === 'image',
+  )
+  const text = sanitizeSurrogates(textOf(content))
+  if (images.length === 0) return text
+
+  const parts: WireContentPart[] = []
+  if (text.length > 0) parts.push({ type: 'text', text })
+  for (const image of images) {
+    parts.push({ type: 'image_url', image_url: { url: await resolveImage(image.attachment) } })
+  }
+  return parts
+}
+
 /** Convert one protocol message to an OpenAI-compatible wire message. */
-function toWireMessage(message: Message): WireMessage {
+async function toWireMessage(message: Message, resolveImage: ImageResolver): Promise<WireMessage> {
   switch (message.role) {
     case 'system':
     case 'user':
-      return { role: message.role, content: sanitizeSurrogates(textOf(message.content)) }
+      return { role: message.role, content: await userContent(message.content, resolveImage) }
     case 'assistant': {
       const calls = message.content.filter(
         (block): block is ToolCallBlock => block.type === 'tool-call',
@@ -189,12 +243,16 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
   private readonly label: string
   private readonly apiKey: string | undefined
   private readonly baseURL: string
+  private readonly resolveImage: ImageResolver
 
   constructor(options: OpenAICompatibleOptions) {
     this.provider = options.provider
     this.label = options.label
     this.apiKey = options.apiKey
     this.baseURL = options.baseURL
+    this.resolveImage = options.resolveImage ?? (() => {
+      throw new Error(`${this.label} cannot send images: no attachment resolver configured`)
+    })
   }
 
   async complete(request: LlmRequest): Promise<LlmCompletion> {
@@ -203,9 +261,14 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
     const url = `${this.baseURL.replace(/\/+$/, '')}/chat/completions`
     const timeout = AbortSignal.timeout(120_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
+    const resolveImage = this.resolveImage
+    const messages: WireMessage[] = []
+    for (const message of request.messages) {
+      messages.push(await toWireMessage(message, resolveImage))
+    }
     const body = {
       model: request.model,
-      messages: request.messages.map(toWireMessage),
+      messages,
       ...(request.tools?.length ? {
         tools: request.tools.map(toWireTool),
         tool_choice: 'auto',

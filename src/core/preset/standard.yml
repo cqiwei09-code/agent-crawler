@@ -12,6 +12,11 @@ plugins:
     config:
       file: default
 
+  - id: attachment-local
+    name: attachment-local
+    config:
+      root: .agent-crawler/attachments
+
   - id: web-search-service
     name: web-search-service
     config:
@@ -81,6 +86,9 @@ plugins:
 
   - id: tool-web-fetch
     name: tool-web-fetch
+
+  - id: tool-read-image
+    name: tool-read-image
 
   - id: tool-read-file
     name: tool-read-file

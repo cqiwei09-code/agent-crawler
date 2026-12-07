@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { OpenAICompatibleAdapter } from '../openai-compatible.ts'
+import { attachmentImageResolver, OpenAICompatibleAdapter } from '../openai-compatible.ts'
 
 /** Configuration accepted by the Seed (Doubao) provider plugin. */
 export interface Config {
@@ -17,10 +17,12 @@ export const inject = ['llm']
 
 /** Install the Seed (Doubao) provider on `ctx.llm`. */
 export function apply(ctx: Context, config: Config = {}): void {
+  const resolveImage = attachmentImageResolver(ctx)
   ctx.effect(() => ctx.llm.registerAdapter(new OpenAICompatibleAdapter({
     provider: 'seed',
     label: 'Seed',
     ...(config.apiKey === undefined ? {} : { apiKey: config.apiKey }),
     baseURL: config.baseURL ?? 'https://ark.cn-beijing.volces.com/api/v3',
+    resolveImage,
   })), 'llm:seed')
 }

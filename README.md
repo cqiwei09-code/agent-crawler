@@ -23,6 +23,8 @@
   错误分类。
 - [Serper 后端](docs/serper.md)：Serper Search 与 Scrape 的请求、响应映射和
   可选启用方式。
+- [图片附件设计](docs/attachment.md)：附件 seam、内容寻址存储、准入校验和
+  `read_image` 工具；会话只存引用不存字节。
 - [Tool Memory 设计](docs/tool-memory.md)：通用工具经验沉淀插件、文件格式、
   有效率算法和 `web_search` 的接入方式。
 - [Preset 与插件管理](docs/preset.md)：preset 为什么不认识具体工具，以及
@@ -69,6 +71,8 @@ crawler "主题" --out data/runs/topic/report.md
 | `FIRECRAWL_API_KEY` | 否 | Firecrawl Scrape 密钥；缺失时走 Keyless（按 IP 限次） |
 | `FIRECRAWL_BASE_URL` | 否 | 默认 `https://api.firecrawl.dev` |
 
+图片附件存放在 `.agent-crawler/attachments/`（内容寻址，不进 Git）。
+
 `web_search` 是否加载、注册哪些搜索后端以及初始优先级，由
 [src/core/preset/standard.yml](src/core/preset/standard.yml) 声明。当前标准 preset
 注册 DeepSeek、Tavily 和 Serper；`auto` 模式按最近一次检索质量动态排序，
@@ -113,7 +117,7 @@ CLI 会自动读取工作目录下的 `.env`。
 | `src/plugins/providers` | 具体 LLM provider 插件；DeepSeek、Seed | 自写 OpenAI-compatible 适配器 |
 | `src/plugins/websearch` | 搜索能力 seam、DeepSeek/Tavily/Serper provider 和 `web_search` 工具 | 参考 DeepSeek Search、Tavily 与 Serper API |
 | `src/plugins/web-fetch` | 抓取能力 seam、DeepSeek Fetch/Tavily Extract/Serper Scrape/HTTP provider 和 `web_fetch`/`web_fetch_many` 工具 | 参考 DeepSeek、Tavily、Serper API |
-| `src/tools` | 其余简单工具插件（`read_file`）；服务商调用留在插件内部 | 上游具体的工具包，不在 core |
+| `src/tools` | 其余简单工具插件（`read_file`、`read_image`）；服务商调用留在插件内部 | 上游具体的工具包，不在 core |
 | `src/main.ts` | 宿主组合根：加载 Core 服务、mount preset、分发 CLI/TUI | 上游宿主/入口的组合方式 |
 
 ## 目录职责
@@ -214,6 +218,7 @@ agent-crawler/
 │   │           └── serper.ts      # Serper Scrape provider
 │   └── tools/
 │       ├── read-file.ts           # read_file：工作区内的分段读取
+│       ├── read-image.ts          # read_image：本地图片或 URL → 附件引用
 │       └── README.md              # 具体工具插件说明
 ├── test/
 │   ├── agent-loop.test.ts         # mock 适配器验证最小闭环
@@ -259,7 +264,7 @@ pnpm test
 1. `src/main.ts` 创建 Cordis `Context`，加载 LLM、DeepSeek/Seed provider、
    system prompt、session、工具注册表、agent-loop 和 agent。
 2. `main.ts` 读取 [src/core/preset/standard.yml](src/core/preset/standard.yml)，通过
-   `ctx.presets` 挂载 `web_search`、`web_fetch`、`web_fetch_many`、`read_file`
+   `ctx.presets` 挂载 `web_search`、`web_fetch`、`web_fetch_many`、`read_file`、`read_image`
    等工具插件。
 3. `ctx.agent.run(topic)` 处理单次主题；不带主题启动时，CLI 用
    `ctx.agent.open()` 进入对话。两者都由 `ctx.agentLoop` 打开 session，

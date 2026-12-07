@@ -79,6 +79,13 @@ const modules: Record<string, ModuleLoader> = {
   'tool-read-file': async () => (
     await import('../tools/read-file.ts')
   ) as unknown as Plugin,
+  'tool-read-image': async () => (
+    await import('../tools/read-image.ts')
+  ) as unknown as Plugin,
+  'attachment-local': async () => {
+    const { LocalAttachmentStore } = await import('../plugins/attachment-local/index.ts')
+    return LocalAttachmentStore
+  },
 }
 
 /**

@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { admitEncodedImages } from '../src/core/attachment/index.ts'
+import { LocalAttachmentStore } from '../src/plugins/attachment-local/index.ts'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, LlmService } from '../src/core/llm/index.ts'
@@ -87,5 +92,95 @@ test('provider replaces lone surrogates before sending JSON', async () => {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()))
     })
+  }
+})
+
+test('an image block becomes an OpenAI image_url content part', async () => {
+  let body: { messages?: Array<{ role: string; content: unknown }> } | undefined
+
+  const server = createServer((request, response) => {
+    let raw = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk: string) => { raw += chunk })
+    request.on('end', () => {
+      body = JSON.parse(raw)
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({
+        choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+      }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('test server has no port')
+
+  const root = await mkdtemp(join(tmpdir(), 'crawler-provider-attach-'))
+  const ctx = new Context()
+  try {
+    await ctx.plugin(LlmService)
+    await ctx.plugin(LocalAttachmentStore, { root })
+    await ctx.plugin(seed, { apiKey: 'test-key', baseURL: `http://127.0.0.1:${address.port}` })
+
+    // A real 1x1 PNG so the attachment store can verify the bytes.
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+      'base64',
+    )
+    const [ref] = await admitEncodedImages(ctx.attachments, [
+      { mediaType: 'image/png', data: png.toString('base64') },
+    ])
+    const message = createUserMessage({
+      content: [
+        { type: 'text', text: 'what is this' },
+        { type: 'image', attachment: ref as never },
+      ],
+      source: { kind: 'user' },
+    })
+
+    await ctx.llm.complete({ provider: 'seed', model: 'm', messages: [message] })
+
+    const content = body?.messages?.[0]?.content
+    assert.ok(Array.isArray(content))
+    assert.deepEqual(content[0], { type: 'text', text: 'what is this' })
+    assert.deepEqual(content[1], {
+      type: 'image_url',
+      image_url: { url: `data:image/png;base64,${png.toString('base64')}` },
+    })
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+    server.close()
+  }
+})
+
+test('a text-only message still sends a plain string', async () => {
+  let body: { messages?: Array<{ content: unknown }> } | undefined
+  const server = createServer((request, response) => {
+    let raw = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk: string) => { raw += chunk })
+    request.on('end', () => {
+      body = JSON.parse(raw)
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('test server has no port')
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(LlmService)
+    await ctx.plugin(seed, { apiKey: 'test-key', baseURL: `http://127.0.0.1:${address.port}` })
+    await ctx.llm.complete({
+      provider: 'seed',
+      model: 'm',
+      messages: [createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })],
+    })
+    assert.equal(body?.messages?.[0]?.content, 'hi')
+  } finally {
+    await ctx.fiber.dispose()
+    server.close()
   }
 })

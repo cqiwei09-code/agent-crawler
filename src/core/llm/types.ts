@@ -9,6 +9,7 @@
  * make the content, source, and finish unions extensible.
  */
 
+import type { ImageAttachmentRef } from '../attachment/index.ts'
 import type { ToolCallId } from './brand.ts'
 
 /** Plain text visible to the end user. */
@@ -28,14 +29,29 @@ export interface ToolCallBlock {
 }
 
 /**
+ * An image the model can see.
+ *
+ * The block carries a durable reference owned by `ctx.attachments`, never
+ * bytes, a filesystem path, or a provider URL, so the session log stays
+ * replayable and portable. Reference: deepseek-harness
+ * `packages/llm/llm/src/types.ts` (`ImageBlock`), dsh-v0.2.2-rc.1, MIT.
+ */
+export interface ImageBlock {
+  type: 'image'
+  /** Immutable bytes and intrinsic display metadata owned by the attachment service. */
+  attachment: ImageAttachmentRef
+}
+
+/**
  * Merge-extensible content blocks keyed by `type`. New core blocks must land
  * with adapter, UI, and compaction support.
  *
- * 本项目仅复制当前闭环使用的块；上游的 image/file 块依赖附件模块，暂不纳入。
+ * 本项目仅复制当前闭环使用的块；上游的 file 块依赖附件模块，暂不纳入。
  */
 export interface ContentBlockMap {
   'text': TextBlock
   'tool-call': ToolCallBlock
+  'image': ImageBlock
 }
 
 /** The block `type` tag vocabulary; widens as plugins add entries to {@link ContentBlockMap}. */
