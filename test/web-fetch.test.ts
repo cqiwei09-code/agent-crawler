@@ -10,6 +10,7 @@ import { ToolRegistry } from '../src/core/tools/registry.ts'
 import * as deepseekFetch from '../src/plugins/web-fetch/backends/deepseek.ts'
 import * as serperFetch from '../src/plugins/web-fetch/backends/serper.ts'
 import * as tavilyFetch from '../src/plugins/web-fetch/backends/tavily.ts'
+import * as firecrawlFetch from '../src/plugins/web-fetch/backends/firecrawl.ts'
 import * as httpFetch from '../src/plugins/web-fetch/http.ts'
 import { FallbackFetchBackend } from '../src/plugins/web-fetch/fallback.ts'
 import { WebFetchService } from '../src/plugins/web-fetch/service.ts'
@@ -956,5 +957,132 @@ test('web_fetch treats a real page as useful and a challenge page as not useful'
   } finally {
     await ctx.fiber.dispose()
     await rm(dirname(file), { recursive: true, force: true })
+  }
+})
+
+test('web_fetch maps Firecrawl scrape requests and content', async () => {
+  let authorization: string | undefined
+  let path: string | undefined
+  let body: Record<string, unknown> | undefined
+
+  const server = createServer((request, response) => {
+    authorization = request.headers.authorization
+    path = request.url
+    let raw = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk: string) => { raw += chunk })
+    request.on('end', () => {
+      body = JSON.parse(raw) as Record<string, unknown>
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({
+        success: true,
+        data: {
+          markdown: `# Firecrawl 页面\n\n${'正文'.repeat(400)}`,
+          metadata: { title: 'Firecrawl 页面', sourceURL: 'https://example.com/final' },
+        },
+      }))
+    })
+  })
+  const baseURL = await listen(server)
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'firecrawl' })
+    await ctx.plugin(firecrawlFetch, { apiKey: 'fc-test', baseURL })
+    await ctx.plugin(webFetchTool)
+
+    const output = await ctx.tools.execute(
+      'web_fetch',
+      JSON.stringify({ url: 'https://example.com/article', max_chars: 500 }),
+    )
+
+    assert.equal(authorization, 'Bearer fc-test')
+    assert.equal(path, '/v2/scrape')
+    assert.deepEqual(body, { url: 'https://example.com/article', formats: ['markdown'] })
+    assert.match(output, /URL: https:\/\/example\.com\/final/)
+    assert.match(output, /Title: Firecrawl 页面/)
+    assert.match(output, /\[text truncated at 500 chars\]/)
+  } finally {
+    await ctx.fiber.dispose()
+    await close(server)
+  }
+})
+
+test('Firecrawl sends no Authorization header in Keyless mode', async () => {
+  let authorization: string | undefined
+
+  const server = createServer((request, response) => {
+    authorization = request.headers.authorization
+    let raw = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk: string) => { raw += chunk })
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ success: true, data: { markdown: 'x'.repeat(300) } }))
+    })
+  })
+  const baseURL = await listen(server)
+
+  const backend = new firecrawlFetch.FirecrawlFetchBackend({ baseURL })
+  try {
+    const result = await backend.fetch({ url: 'https://example.com' })
+    assert.equal(authorization, undefined)
+    assert.equal(result.url, 'https://example.com/')
+    assert.equal(result.content.length, 300)
+  } finally {
+    await close(server)
+  }
+})
+
+test('Firecrawl maps rate limits as retryable and auth failures as fatal', async () => {
+  const cases: Array<{ status: number; retryable: boolean }> = [
+    { status: 429, retryable: true },
+    { status: 500, retryable: true },
+    { status: 401, retryable: false },
+    { status: 402, retryable: false },
+  ]
+
+  for (const { status, retryable } of cases) {
+    const server = createServer((_request, response) => {
+      response.writeHead(status, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ success: false, error: `status ${status}` }))
+    })
+    const baseURL = await listen(server)
+    const backend = new firecrawlFetch.FirecrawlFetchBackend({ apiKey: 'fc-test', baseURL })
+    try {
+      await assert.rejects(
+        () => backend.fetch({ url: 'https://example.com' }),
+        (error: unknown) => {
+          assert.ok(error instanceof FetchError)
+          assert.equal(error.status, status)
+          assert.equal(error.retryable, retryable)
+          return true
+        },
+      )
+    } finally {
+      await close(server)
+    }
+  }
+})
+
+test('Firecrawl treats empty markdown as a retryable failure', async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ success: true, data: { markdown: '   ' } }))
+  })
+  const baseURL = await listen(server)
+  const backend = new firecrawlFetch.FirecrawlFetchBackend({ apiKey: 'fc-test', baseURL })
+  try {
+    await assert.rejects(
+      () => backend.fetch({ url: 'https://example.com' }),
+      (error: unknown) => {
+        assert.ok(error instanceof FetchError)
+        assert.equal(error.retryable, true)
+        return true
+      },
+    )
+  } finally {
+    await close(server)
   }
 })

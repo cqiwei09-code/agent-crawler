@@ -205,9 +205,10 @@ preset 仍能启动。详见 [serper.md](serper.md)。
 | provider | 用途 | 链位置 | 密钥 |
 | --- | --- | --- | --- |
 | `tavily` | Tavily Extract | 第 1 位 | `TAVILY_API_KEY` |
-| `deepseek` | DeepSeek Fetch | 第 2 位 | `DEEPSEEK_API_KEY` |
-| `http` | 直接 HTTP、HTML 转文本、分页链接 | 第 3 位 | 无 |
-| `serper` | Serper Scrape | 第 4 位 | `SERPER_API_KEY` |
+| `firecrawl` | Firecrawl Scrape（JS 渲染、去导航） | 第 2 位 | `FIRECRAWL_API_KEY`（可选，缺省走 Keyless） |
+| `deepseek` | DeepSeek Fetch | 第 3 位 | `DEEPSEEK_API_KEY` |
+| `http` | 直接 HTTP、HTML 转文本、分页链接 | 第 4 位 | 无 |
+| `serper` | Serper Scrape | 第 5 位 | `SERPER_API_KEY` |
 
 ### 9.1 实测延迟与正文完整度（2026-12-03）
 
@@ -234,6 +235,19 @@ preset 仍能启动。详见 [serper.md](serper.md)。
 - `deepseek` 最快（约 130ms），但和 `http` 一样在 JavaScript 站点上返回空；
 - `serper` 明显慢（2.6 秒）且正文偏少，排最后；
 - 快不等于全：同一页面不同后端正文量可能相差 7 倍。
+
+### 9.2 Firecrawl 实测（2026-12-07，Keyless 模式）
+
+| 页面 | 耗时 | 正文 |
+| --- | --- | --- |
+| example.com | 953ms | 959 |
+| nodejs.org/en/about | 1028ms | 5791 |
+| Wikipedia（JS 重） | 4420ms | 692714 |
+| 起点移动版章节 | 8406ms | 5033 |
+
+- Keyless 无需密钥，按 IP 限次，适合开发；
+- 对 JS 渲染页也能拿到正文，但比 Tavily 慢；
+- 返回的 Markdown 会保留页内链接（`[Skip to content](...)`），正文可能夹杂导航。
 
 `tool-memory` 会按站点类别和延迟继续调整这个顺序，配置顺序只是起点。
 
@@ -342,6 +356,7 @@ ERROR: HTTP 404 ...
   config:
     provider: tavily
     fallbacks:
+      - firecrawl
       - deepseek
       - http
       - serper
@@ -389,7 +404,7 @@ ERROR: HTTP 404 ...
 
 ## 16. 当前约定
 
-- 标准 preset 按 Tavily → DeepSeek → HTTP → Serper 链式尝试；
+- 标准 preset 按 Tavily → Firecrawl → DeepSeek → HTTP → Serper 链式尝试；
 - 可重试错误或正文不足 800 字符时前进到下一个后端；
 - 显式 provider 跳过链；
 - 工具只依赖 `ctx.webFetch`，不 import provider。

@@ -41,6 +41,7 @@ GET  {目标 URL}（直接 HTTP）
   config:
     provider: tavily
     fallbacks:
+      - firecrawl
       - deepseek
       - http
       - serper

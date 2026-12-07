@@ -66,6 +66,8 @@ crawler "主题" --out data/runs/topic/report.md
 | `SERPER_API_KEY` | 否 | 配置后启用 Serper Search 与 Scrape；缺失时警告并跳过 |
 | `SERPER_BASE_URL` | 否 | 默认 `https://google.serper.dev` |
 | `SERPER_SCRAPE_BASE_URL` | 否 | 默认 `https://scrape.serper.dev` |
+| `FIRECRAWL_API_KEY` | 否 | Firecrawl Scrape 密钥；缺失时走 Keyless（按 IP 限次） |
+| `FIRECRAWL_BASE_URL` | 否 | 默认 `https://api.firecrawl.dev` |
 
 `web_search` 是否加载、注册哪些搜索后端以及初始优先级，由
 [src/core/preset/standard.yml](src/core/preset/standard.yml) 声明。当前标准 preset
@@ -75,13 +77,15 @@ Serper 缺少密钥时只警告并跳过，不影响启动。模型也可在单�
 中显式指定 provider，显式选择会跳过质量排序。修改 preset 后需要重启 TUI；
 运行中的会话不会重新读取工具列表。
 
-`web_fetch` 同样由 preset 组合：当前按 Tavily Extract → DeepSeek Fetch →
-直接 HTTP → Serper Scrape 的顺序尝试。可重试错误或正文不足 800 字符时前进到
-下一个后端。Tavily 实测成功率最高、正文最全；DeepSeek 最快但抓不到 JS 站。
+`web_fetch` 同样由 preset 组合：当前按 Tavily Extract → Firecrawl Scrape →
+DeepSeek Fetch → 直接 HTTP → Serper Scrape 的顺序尝试。可重试错误或正文不足
+800 字符时前进到下一个后端。Tavily 实测成功率最高、正文最全；Firecrawl 能
+处理 JS 渲染页（无密钥时走 Keyless）；DeepSeek 最快但抓不到 JS 站。
 挂载 `tool-memory` 后，链顺序会按站点类别的历史成功率调整，分数接近时优先快的。
 DeepSeek Fetch 与 DeepSeek Search 共用
 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`；Tavily Extract 复用
-`TAVILY_API_KEY`，Serper Scrape 复用 `SERPER_API_KEY`。模型可在单次调用中
+`TAVILY_API_KEY`，Serper Scrape 复用 `SERPER_API_KEY`，Firecrawl 使用
+`FIRECRAWL_API_KEY`（可选）。模型可在单次调用中
 指定 `provider: http`、`tavily`、`serper` 或 `deepseek`；显式选择会跳过
 fallback。
 

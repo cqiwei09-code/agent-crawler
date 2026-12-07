@@ -67,6 +67,9 @@ const modules: Record<string, ModuleLoader> = {
   'web-fetch-http': async () => (
     await import('../plugins/web-fetch/http.ts')
   ) as unknown as Plugin,
+  'web-fetch-firecrawl': async () => (
+    await import('../plugins/web-fetch/backends/firecrawl.ts')
+  ) as unknown as Plugin,
   'tool-web-search': async () => (
     await import('../plugins/websearch/tool.ts')
   ) as unknown as Plugin,

@@ -44,6 +44,7 @@ plugins:
       # 但 JS 站会失败，作为第二道。正文不足 800 字符时链会继续尝试。
       provider: tavily
       fallbacks:
+        - firecrawl
         - deepseek
         - http
         - serper
@@ -65,6 +66,12 @@ plugins:
     config:
       apiKeyEnv: SERPER_API_KEY
       baseURLEnv: SERPER_SCRAPE_BASE_URL
+
+  - id: web-fetch-firecrawl
+    name: web-fetch-firecrawl
+    config:
+      apiKeyEnv: FIRECRAWL_API_KEY
+      baseURLEnv: FIRECRAWL_BASE_URL
 
   - id: web-fetch-http
     name: web-fetch-http
