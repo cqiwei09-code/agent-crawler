@@ -111,7 +111,7 @@ test('a plugin loaded from a relative path mounts and registers its tool', async
     const mounted = await ctx.presets.mount({
       id: 'path',
       plugins: [
-        { id: 'echo', name: '../plugins/echo/index.ts', config: { prefix: 'echo: ' } },
+        { id: 'echo', name: '../../test/fixtures/echo-plugin.mjs', config: { prefix: 'echo: ' } },
       ],
     }, resolvePresetPlugin)
 
@@ -129,16 +129,15 @@ test('a plugin loaded from a relative path mounts and registers its tool', async
 
 test('an unknown relative path reports the resolved file', async () => {
   await assert.rejects(
-    () => resolvePresetPlugin('../plugins/missing/index.ts'),
+    () => resolvePresetPlugin('../../test/fixtures/missing.mjs'),
     /failed to load from .*missing/,
   )
 })
 
 test('relative paths are detected but built-in keys are not', async () => {
   const { isPathRef, resolvePresetPath } = await import('../src/app/preset-loader.ts')
-  assert.equal(isPathRef('./plugins/echo/index.ts'), true)
-  assert.equal(isPathRef('../plugins/echo/index.ts'), true)
+  assert.equal(isPathRef('./x.mjs'), true)
+  assert.equal(isPathRef('../x.mjs'), true)
   assert.equal(isPathRef('tool-read-file'), false)
-  assert.equal(resolvePresetPath('../plugins/echo/index.ts'), resolvePresetPath('../plugins/echo/index.ts'))
-  assert.match(resolvePresetPath('../plugins/echo/index.ts'), /src\/plugins\/echo\/index\.ts$/)
+  assert.match(resolvePresetPath('../../test/fixtures/echo-plugin.mjs'), /test\/fixtures\/echo-plugin\.mjs$/)
 })
