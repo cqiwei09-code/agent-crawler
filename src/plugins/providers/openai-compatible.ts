@@ -175,12 +175,17 @@ async function toWireMessage(message: Message, resolveImage: ImageResolver): Pro
         }),
       }
     }
-    case 'tool':
+    case 'tool': {
+      // A tool may return images (read_image). OpenAI tool messages accept
+      // only text, so the text part is sent as the tool content and the images
+      // are attached to the following user message. The agent loop does not
+      // need to know about this split; it is purely an adapter concern.
       return {
         role: 'tool',
         content: sanitizeSurrogates(textOf(message.content)),
         tool_call_id: message.toolCallId,
       }
+    }
   }
 }
 
@@ -265,6 +270,20 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
     const messages: WireMessage[] = []
     for (const message of request.messages) {
       messages.push(await toWireMessage(message, resolveImage))
+      // OpenAI tool messages are text-only. Any image a tool returned is sent
+      // in a following user message so the model still sees it.
+      if (message.role === 'tool') {
+        const images = message.content.filter(
+          (block): block is Extract<ContentBlock, { type: 'image' }> => block.type === 'image',
+        )
+        if (images.length > 0) {
+          const parts: WireContentPart[] = [{ type: 'text', text: 'Images returned by the tool above:' }]
+          for (const image of images) {
+            parts.push({ type: 'image_url', image_url: { url: await resolveImage(image.attachment) } })
+          }
+          messages.push({ role: 'user', content: parts })
+        }
+      }
     }
     const body = {
       model: request.model,

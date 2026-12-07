@@ -32,14 +32,18 @@ async function withStore(
   }
 }
 
-test('detectImage reads PNG and GIF headers', () => {
-  const png = new Uint8Array(Buffer.from(PNG_BASE64, 'base64'))
-  assert.deepEqual(detectImage(png), { mediaType: 'image/png', width: 1, height: 1 })
+test('detectImage fully decodes PNG and GIF and rejects junk', async () => {
+  const png = await detectImage(new Uint8Array(Buffer.from(PNG_BASE64, 'base64')))
+  assert.equal(png.mediaType, 'image/png')
+  assert.equal(png.width, 1)
+  assert.equal(png.height, 1)
+  assert.equal(png.depth, 'uchar')
+  assert.equal(png.space, 'srgb')
 
-  const gif = new Uint8Array(Buffer.from(GIF_BASE64, 'base64'))
-  assert.deepEqual(detectImage(gif), { mediaType: 'image/gif', width: 1, height: 1 })
+  const gif = await detectImage(new Uint8Array(Buffer.from(GIF_BASE64, 'base64')))
+  assert.equal(gif.mediaType, 'image/gif')
 
-  assert.equal(detectImage(new Uint8Array([1, 2, 3])), undefined)
+  await assert.rejects(() => detectImage(new Uint8Array([1, 2, 3])))
 })
 
 test('an image is stored by content address and read back', async () => {

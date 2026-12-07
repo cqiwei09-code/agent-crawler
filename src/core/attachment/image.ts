@@ -1,134 +1,134 @@
-// 参考：deepseek-ai/deepseek-harness packages/attachment/attachment-local/src/image.ts
+// 来源：deepseek-ai/deepseek-harness packages/attachment/attachment-local/src/image.ts
 // 版本：dsh-v0.2.2-rc.1；许可证：MIT
-// 本项目不引入 sharp：只从文件头读取格式与尺寸，不做解码和 EXIF 方向
-// 校正。因此宽度和高度是编码尺寸，可能与查看器显示方向不同。
-// shortcut: 只支持 PNG/JPEG/WebP/GIF 的文件头解析，需要 EXIF 方向或
-// 像素级校验时再引入 sharp。
+// 按上游实现复制：sharp 完整解码、EXIF 方向感知的宽高、动画/元数据检测；
+// 本项目适配仅限 import 路径与错误类。
 
+/** Raster inspection: full decode at admission, header-only probe on verified reads. */
+
+import type { Sharp } from 'sharp'
+import sharpModule from 'sharp'
+import { AttachmentError } from './error.ts'
 import type { ImageMediaType } from './types.ts'
 
-/** Facts read from an image's file header. */
+/** Decoded metadata from a supported image. */
 export interface DetectedImage {
   mediaType: ImageMediaType
-  /** Encoded width in pixels (EXIF orientation not applied). */
+  /** Intrinsic width with EXIF orientation applied — the width a viewer perceives. */
   width: number
-  /** Encoded height in pixels (EXIF orientation not applied). */
+  /** Intrinsic height with EXIF orientation applied — the height a viewer perceives. */
   height: number
-}
-
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-
-/** Read a big-endian unsigned 32-bit integer. */
-function u32be(data: Uint8Array, offset: number): number {
-  return ((data[offset] ?? 0) << 24) | ((data[offset + 1] ?? 0) << 16)
-    | ((data[offset + 2] ?? 0) << 8) | (data[offset + 3] ?? 0)
-}
-
-/** Read a big-endian unsigned 16-bit integer. */
-function u16be(data: Uint8Array, offset: number): number {
-  return ((data[offset] ?? 0) << 8) | (data[offset + 1] ?? 0)
-}
-
-/** Read a little-endian unsigned 16-bit integer. */
-function u16le(data: Uint8Array, offset: number): number {
-  return (data[offset] ?? 0) | ((data[offset + 1] ?? 0) << 8)
-}
-
-/** Read a little-endian unsigned 24-bit integer. */
-function u24le(data: Uint8Array, offset: number): number {
-  return (data[offset] ?? 0) | ((data[offset + 1] ?? 0) << 8) | ((data[offset + 2] ?? 0) << 16)
-}
-
-/** PNG: signature plus IHDR width/height. */
-function detectPng(data: Uint8Array): DetectedImage | undefined {
-  if (data.length < 24) return undefined
-  if (!PNG_SIGNATURE.every((byte, index) => data[index] === byte)) return undefined
-  if (String.fromCharCode(...data.subarray(12, 16)) !== 'IHDR') return undefined
-  return { mediaType: 'image/png', width: u32be(data, 16), height: u32be(data, 20) }
-}
-
-/** GIF: signature plus logical screen width/height. */
-function detectGif(data: Uint8Array): DetectedImage | undefined {
-  if (data.length < 10) return undefined
-  const header = String.fromCharCode(...data.subarray(0, 6))
-  if (header !== 'GIF87a' && header !== 'GIF89a') return undefined
-  return { mediaType: 'image/gif', width: u16le(data, 6), height: u16le(data, 8) }
-}
-
-/** WebP: RIFF container, then VP8 / VP8L / VP8X chunk. */
-function detectWebp(data: Uint8Array): DetectedImage | undefined {
-  if (data.length < 30) return undefined
-  if (String.fromCharCode(...data.subarray(0, 4)) !== 'RIFF') return undefined
-  if (String.fromCharCode(...data.subarray(8, 12)) !== 'WEBP') return undefined
-  const chunk = String.fromCharCode(...data.subarray(12, 16))
-
-  if (chunk === 'VP8X') {
-    // Canvas size minus one, stored as two 24-bit little-endian values.
-    return { mediaType: 'image/webp', width: u24le(data, 24) + 1, height: u24le(data, 27) + 1 }
-  }
-  if (chunk === 'VP8 ') {
-    // Lossy: dimensions follow the 3-byte start code at offset 26.
-    return {
-      mediaType: 'image/webp',
-      width: u16le(data, 26) & 0x3fff,
-      height: u16le(data, 28) & 0x3fff,
-    }
-  }
-  if (chunk === 'VP8L') {
-    // Lossless: 14-bit width-1 and height-1 packed after the 0x2f signature.
-    const bits = (data[21] ?? 0) | ((data[22] ?? 0) << 8) | ((data[23] ?? 0) << 16) | ((data[24] ?? 0) << 24)
-    return {
-      mediaType: 'image/webp',
-      width: (bits & 0x3fff) + 1,
-      height: ((bits >>> 14) & 0x3fff) + 1,
-    }
-  }
-  return undefined
+  /** Whether the container carries more than one frame. */
+  animated: boolean
+  /** Whether the bytes carry descriptive metadata, a color profile, or orientation. */
+  carriesMetadata: boolean
+  /** Sharp sample depth reported for the decoded channels. */
+  depth: string
+  /** Sharp colour space reported for the decoded pixels. */
+  space: string
+  /** Whether decoded pixels carry an alpha channel. */
+  hasAlpha: boolean
 }
 
 /**
- * Walk JPEG markers to the first Start-Of-Frame, then read its dimensions.
+ * Check alpha metadata for bytes produced by this package's encoders.
  *
- * Returns `undefined` for progressive or arithmetic-coded variants this parser
- * does not recognise.
+ * Sharp/libvips may omit an all-opaque alpha plane from WebP output; every
+ * other addition or removal means the encoded result is incompatible with its
+ * source facts.
  */
-function detectJpeg(data: Uint8Array): DetectedImage | undefined {
-  if (data.length < 4) return undefined
-  if (data[0] !== 0xff || data[1] !== 0xd8) return undefined
+export function encodedAlphaIsCompatible(
+  sourceHasAlpha: boolean | undefined,
+  output: Pick<DetectedImage, 'mediaType' | 'hasAlpha'>,
+): boolean {
+  return sourceHasAlpha === undefined
+    || output.hasAlpha === sourceHasAlpha
+    || (sourceHasAlpha && !output.hasAlpha && output.mediaType === 'image/webp')
+}
 
-  let offset = 2
-  while (offset + 9 < data.length) {
-    if (data[offset] !== 0xff) return undefined
-    const marker = data[offset + 1] ?? 0
-    // Standalone markers carry no length field.
-    if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) {
-      offset += 2
-      continue
-    }
-    const length = u16be(data, offset + 2)
-    if (length < 2) return undefined
-    // SOF0..SOF15 except DHT(C4), JPG(C8), DAC(CC).
-    const isStartOfFrame = marker >= 0xc0 && marker <= 0xcf
-      && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
-    if (isStartOfFrame) {
-      return {
-        mediaType: 'image/jpeg',
-        height: u16be(data, offset + 5),
-        width: u16be(data, offset + 7),
-      }
-    }
-    offset += 2 + length
+const MEDIA_TYPES: Readonly<Record<string, ImageMediaType>> = {
+  png: 'image/png',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+}
+
+function carriesRetainedMetadata(metadata: Awaited<ReturnType<Sharp['metadata']>>): boolean {
+  return metadata.exif !== undefined
+    || metadata.xmp !== undefined
+    || metadata.iptc !== undefined
+    || metadata.icc !== undefined
+    || metadata.hasProfile
+    || metadata.tifftagPhotoshop !== undefined
+    || metadata.comments !== undefined
+    || metadata.orientation !== undefined
+}
+
+async function imageMetadata(image: Sharp): Promise<DetectedImage> {
+  const metadata = await image.metadata()
+  const mediaType = MEDIA_TYPES[metadata.format as string]
+  if (mediaType === undefined) {
+    throw new AttachmentError('Unsupported or malformed image data.', 'INVALID_IMAGE')
   }
-  return undefined
+  // EXIF orientations 5-8 transpose the stored raster; report the perceived
+  // axes so limits, source facts, and coordinate advice all share them.
+  const transposed = metadata.orientation !== undefined && metadata.orientation >= 5
+  return {
+    mediaType,
+    width: transposed ? metadata.height ?? 0 : metadata.width ?? 0,
+    height: transposed ? metadata.width ?? 0 : metadata.height ?? 0,
+    animated: (metadata.pages ?? 1) > 1,
+    carriesMetadata: carriesRetainedMetadata(metadata),
+    depth: metadata.depth ?? '',
+    space: metadata.space ?? '',
+    hasAlpha: metadata.hasAlpha ?? false,
+  }
 }
 
 /**
- * Detect the format and encoded dimensions of one image.
+ * Parse a supported raster's header and return its intrinsic metadata without
+ * decoding pixels.
  *
- * The declared media type is not trusted; the header decides.
- * @param data - encoded image bytes.
- * @returns detected facts, or `undefined` when the format is unsupported.
+ * Digest-verified reads use this: admission already proved that these exact
+ * bytes decode completely, so the read path only re-derives the reference
+ * fields instead of paying the full-raster decode again.
  */
-export function detectImage(data: Uint8Array): DetectedImage | undefined {
-  return detectPng(data) ?? detectJpeg(data) ?? detectWebp(data) ?? detectGif(data)
+export async function probeImage(data: Uint8Array): Promise<DetectedImage> {
+  try {
+    return await imageMetadata(sharpModule(data, { failOn: 'error', limitInputPixels: false }))
+  } catch (error) {
+    if (error instanceof AttachmentError) throw error
+    throw new AttachmentError('Unsupported or malformed image data.', 'INVALID_IMAGE')
+  }
+}
+
+/** Admission limits applied to a decoded raster's intrinsic dimensions. */
+export interface DecodedImageLimits {
+  /** Decoded-pixel (width times height) admission limit. */
+  maxPixels?: number
+  /** Per-side admission limit applied to width and height independently. */
+  maxDimension?: number
+}
+
+/**
+ * Fully decode a supported raster and return its intrinsic metadata.
+ *
+ * Decoding proves the bytes are not truncated or corrupt, which a header-only
+ * check cannot.
+ */
+export async function detectImage(data: Uint8Array, limits?: DecodedImageLimits): Promise<DetectedImage> {
+  try {
+    const image = sharpModule(data, { failOn: 'error', limitInputPixels: false })
+    const detected = await imageMetadata(image)
+    if (limits?.maxPixels !== undefined && detected.width * detected.height > limits.maxPixels) {
+      throw new AttachmentError('Image exceeds the configured decoded-pixel limit.', 'IMAGE_TOO_LARGE')
+    }
+    if (limits?.maxDimension !== undefined && Math.max(detected.width, detected.height) > limits.maxDimension) {
+      throw new AttachmentError('Image exceeds the configured per-side pixel limit.', 'IMAGE_TOO_LARGE')
+    }
+    await image.raw().toBuffer()
+    return detected
+  } catch (error) {
+    if (error instanceof AttachmentError) throw error
+    throw new AttachmentError('Unsupported or malformed image data.', 'INVALID_IMAGE')
+  }
 }

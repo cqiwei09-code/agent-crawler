@@ -13,6 +13,7 @@ export type AttachmentErrorCode =
   | 'INVALID_ATTACHMENT_REF'
   | 'ATTACHMENT_NOT_FOUND'
   | 'ATTACHMENT_CORRUPTED'
+  | 'ATTACHMENT_WRITE_FAILED'
 
 /** One refused or failed attachment operation. */
 export class AttachmentError extends Error {

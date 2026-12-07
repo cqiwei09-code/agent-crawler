@@ -12,7 +12,19 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import { AttachmentId } from './brand.ts'
 import { AttachmentError } from './error.ts'
 import { detectImage } from './image.ts'
+import { normalizeImage } from './normalization.ts'
+import type { NormalizationPolicy } from './normalization.ts'
 import { DEFAULT_IMAGE_LIMITS } from './types.ts'
+
+/**
+ * Default normalization targets, matching upstream: stored images are bounded
+ * to 2048x2048 pixels, an 8192 long edge, and 4 MiB encoded.
+ */
+const DEFAULT_NORMALIZATION_POLICY: NormalizationPolicy = {
+  maxPixels: 2048 * 2048,
+  maxDimension: 8192,
+  maxBytes: 4 * 1024 * 1024,
+}
 import type {
   EncodedImageAttachment,
   ImageAttachmentLimits,
@@ -24,8 +36,10 @@ import type {
 export { AttachmentId } from './brand.ts'
 export { AttachmentError, isAttachmentError } from './error.ts'
 export type { AttachmentErrorCode } from './error.ts'
-export { detectImage } from './image.ts'
+export { detectImage, probeImage } from './image.ts'
 export type { DetectedImage } from './image.ts'
+export { canPassThroughNormalization, normalizeImage } from './normalization.ts'
+export type { NormalizationPolicy, NormalizedImage } from './normalization.ts'
 export { DEFAULT_IMAGE_LIMITS } from './types.ts'
 export type {
   EncodedImageAttachment,
@@ -56,7 +70,11 @@ function displayName(value: string | undefined): string | undefined {
 }
 
 /** Validate one image and return its verified reference facts. */
-function inspect(input: SaveImageAttachment, limits: ImageAttachmentLimits): ImageAttachmentRef {
+async function inspect(
+  input: SaveImageAttachment,
+  limits: ImageAttachmentLimits,
+  policy: NormalizationPolicy,
+): Promise<{ ref: ImageAttachmentRef; data: Uint8Array }> {
   if (input.data.byteLength === 0) {
     throw new AttachmentError('Image is empty.', 'INVALID_IMAGE')
   }
@@ -64,10 +82,10 @@ function inspect(input: SaveImageAttachment, limits: ImageAttachmentLimits): Ima
     throw new AttachmentError('Image exceeds the per-image byte limit.', 'IMAGE_TOO_LARGE')
   }
 
-  const detected = detectImage(input.data)
-  if (detected === undefined) {
-    throw new AttachmentError('Unsupported or unrecognised image format.', 'UNSUPPORTED_IMAGE_TYPE')
-  }
+  const detected = await detectImage(input.data, {
+    maxPixels: limits.maxImagePixels,
+    maxDimension: limits.maxImageDimension,
+  })
   if (detected.mediaType !== input.mediaType) {
     throw new AttachmentError(
       `Declared media type ${input.mediaType} does not match the bytes (${detected.mediaType}).`,
@@ -80,22 +98,19 @@ function inspect(input: SaveImageAttachment, limits: ImageAttachmentLimits): Ima
   if (detected.width === 0 || detected.height === 0) {
     throw new AttachmentError('Image has no dimensions.', 'INVALID_IMAGE')
   }
-  if (detected.width > limits.maxImageDimension || detected.height > limits.maxImageDimension) {
-    throw new AttachmentError('Image exceeds the maximum dimension.', 'IMAGE_TOO_LARGE')
-  }
-  if (detected.width * detected.height > limits.maxImagePixels) {
-    throw new AttachmentError('Image exceeds the maximum pixel count.', 'IMAGE_TOO_LARGE')
-  }
 
+  // Store the normalized form, not the submitted bytes: this is what every
+  // later model request sends, so it must be bounded and provider-neutral.
+  const normalized = await normalizeImage(input.data, detected, policy)
   const ref: ImageAttachmentRef = {
-    attachmentId: AttachmentId(`sha256:${digest(input.data)}`),
-    mediaType: detected.mediaType,
-    bytes: input.data.byteLength,
-    width: detected.width,
-    height: detected.height,
+    attachmentId: AttachmentId(`sha256:${digest(normalized.data)}`),
+    mediaType: normalized.mediaType,
+    bytes: normalized.data.byteLength,
+    width: normalized.width,
+    height: normalized.height,
   }
   const name = displayName(input.name)
-  return name === undefined ? ref : { ...ref, name }
+  return { ref: name === undefined ? ref : { ...ref, name }, data: normalized.data }
 }
 
 /** Whether a value is a non-negative safe integer. */
@@ -111,10 +126,16 @@ function isCount(value: unknown): value is number {
  */
 export abstract class AttachmentStore extends Service {
   readonly limits: ImageAttachmentLimits
+  readonly normalization: NormalizationPolicy
 
-  constructor(ctx: Context, limits: ImageAttachmentLimits = DEFAULT_IMAGE_LIMITS) {
+  constructor(
+    ctx: Context,
+    limits: ImageAttachmentLimits = DEFAULT_IMAGE_LIMITS,
+    normalization: NormalizationPolicy = DEFAULT_NORMALIZATION_POLICY,
+  ) {
     super(ctx, 'attachments')
     this.limits = limits
+    this.normalization = normalization
   }
 
   /** Refuse a batch that breaks the count or aggregate-byte limit. */
@@ -135,13 +156,15 @@ export abstract class AttachmentStore extends Service {
    */
   async saveImages(images: readonly SaveImageAttachment[]): Promise<readonly ImageAttachmentRef[]> {
     this.assertBatch(images)
-    // Validate every image before storing any, so a refused batch stores nothing.
-    const refs = images.map((image) => inspect(image, this.limits))
+    // Validate and normalize every image before storing any, so a refused
+    // batch stores nothing.
+    const prepared: Array<{ ref: ImageAttachmentRef; data: Uint8Array }> = []
+    for (const image of images) {
+      prepared.push(await inspect(image, this.limits, this.normalization))
+    }
     const saved: ImageAttachmentRef[] = []
-    for (let index = 0; index < images.length; index++) {
-      const image = images[index] as SaveImageAttachment
-      const ref = refs[index] as ImageAttachmentRef
-      saved.push(await this.saveImage(image, ref))
+    for (const item of prepared) {
+      saved.push(await this.saveImage({ data: item.data, mediaType: item.ref.mediaType }, item.ref))
     }
     return saved
   }

@@ -1,8 +1,8 @@
 # 图片附件设计
 
 参考 `deepseek-ai/deepseek-harness` 的 `packages/attachment`（版本
-`dsh-v0.2.2-rc.1`，MIT）。本项目复制了它的核心约束，未复制 sharp 规范化、
-请求图片变体和文件附件。
+`dsh-v0.2.2-rc.1`，MIT）。本项目复制了它的核心约束、sharp 规范化和本地
+内容寻址存储；未复制请求图片变体、文件附件和图片卸载。
 
 ## 1. 核心约束
 
@@ -49,17 +49,28 @@ interface ImageAttachmentRef {
 
 默认限额与上游一致：单图 50 MiB、单消息 20 张、总 200 MiB、6400 万像素。
 
-## 4. 格式识别
+## 4. 格式识别与规范化
 
-`detectImage()` 只读文件头，不解码像素：
+与上游一致，使用 `sharp` 0.35.5（同版本）：
 
-- PNG：签名 + IHDR
-- JPEG：遍历 marker 到 SOF
-- WebP：RIFF + VP8/VP8L/VP8X
-- GIF：签名 + 逻辑屏幕尺寸
+- `detectImage()` **完整解码**，坏图在准入阶段被拒；
+- 宽高按 **EXIF orientation** 报告（5–8 会交换宽高）；
+- 检测动画帧、是否携带元数据、位深、色彩空间、alpha。
 
-**限制**：不做 EXIF 方向校正，宽高是编码尺寸，可能与查看器显示方向不同。
-需要时再引入 sharp。
+`normalizeImage()` 按上游策略产出规范化版本：
+
+| 步骤 | 做法 |
+| --- | --- |
+| 方向 | `.rotate()` 按 EXIF 旋转 |
+| 色彩 | `.toColourspace('srgb')` |
+| 缩放 | 超像素预算按比例缩小，再按长边上限 |
+| 重编码 | 质量阶梯 85/75/60，取第一个在字节目标内的 |
+| 编码选择 | 有 alpha 用 WebP，否则 JPEG |
+| 校验 | 重新解码，确认单帧、8-bit sRGB、元数据已剥离 |
+
+已经是干净的 8-bit sRGB 单帧图且在限额内时**原样通过**，不重编码。
+
+**存储的是规范化后的字节**，引用里的 `bytes/width/height` 也是规范化后的值。
 
 ## 5. 工具
 
@@ -80,10 +91,14 @@ OpenAI 兼容协议把图片转成 content part：
 adapter 通过 `attachmentImageResolver(ctx)` 从 `ctx.attachments` 读字节并编码，
 所以 `ImageBlock` 本身始终只有引用。
 
+**工具返回的图片**：OpenAI 的 tool 消息只接受文本，所以 adapter 把工具的文本
+作为 tool 内容发送，图片另起一条 user 消息附在后面。这是纯 adapter 层的处理，
+agent-loop 不感知。
+
 ## 7. 暂不做
 
 - 图片输出（模型返回图片）；
 - PDF、音频、视频；
-- EXIF 方向校正与像素级规范化；
-- 请求图片变体（按路由缩放）；
-- 文件附件（`FileBlock`）。
+- 请求图片变体（按路由二次缩放，上游的 `request-image.ts`）；
+- 文件附件（`FileBlock`）；
+- 图片数量/字节预算的自动卸载（上游的 offload）。

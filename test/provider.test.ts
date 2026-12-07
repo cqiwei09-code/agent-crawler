@@ -184,3 +184,59 @@ test('a text-only message still sends a plain string', async () => {
     server.close()
   }
 })
+
+test('an image returned by a tool is attached to a following user message', async () => {
+  let body: { messages?: Array<{ role: string; content: unknown }> } | undefined
+  const server = createServer((request, response) => {
+    let raw = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk: string) => { raw += chunk })
+    request.on('end', () => {
+      body = JSON.parse(raw)
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('test server has no port')
+
+  const root = await mkdtemp(join(tmpdir(), 'crawler-tool-image-'))
+  const ctx = new Context()
+  try {
+    await ctx.plugin(LlmService)
+    await ctx.plugin(LocalAttachmentStore, { root })
+    await ctx.plugin(seed, { apiKey: 'test-key', baseURL: `http://127.0.0.1:${address.port}` })
+
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+      'base64',
+    )
+    const [ref] = await admitEncodedImages(ctx.attachments, [
+      { mediaType: 'image/png', data: png.toString('base64') },
+    ])
+
+    const { createToolResultMessage } = await import('../src/core/llm/index.ts')
+    const toolMessage = createToolResultMessage({
+      callId: 'call-1' as never,
+      content: [
+        { type: 'text', text: 'Image: a.png' },
+        { type: 'image', attachment: ref as never },
+      ],
+      isError: false,
+    })
+
+    await ctx.llm.complete({ provider: 'seed', model: 'm', messages: [toolMessage] })
+
+    const messages = body?.messages ?? []
+    assert.equal(messages[0]?.role, 'tool')
+    assert.equal(messages[0]?.content, 'Image: a.png')
+    assert.equal(messages[1]?.role, 'user')
+    const parts = messages[1]?.content as Array<Record<string, unknown>>
+    assert.equal(parts[1]?.type, 'image_url')
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+    server.close()
+  }
+})
