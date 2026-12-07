@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import {
   Container,
   Editor,
@@ -18,7 +19,7 @@ import {
 } from '@mariozechner/pi-tui'
 import type { AgentService } from '../core/agent/index.ts'
 import { admitEncodedImages } from '../core/attachment/index.ts'
-import type { AttachmentStore, ImageAttachmentRef } from '../core/attachment/index.ts'
+import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '../core/attachment/index.ts'
 import type { WebSearchService } from '../plugins/websearch/service.ts'
 
 const colorEnabled = process.env.NO_COLOR === undefined
@@ -270,6 +271,74 @@ function formatSearchStats(search: WebSearchService): string {
   return lines.length === 0 ? '  no calls recorded yet' : lines.join('\n')
 }
 
+/**
+ * Extract an image from an iTerm2 or Kitty paste sequence.
+ *
+ * iTerm2: OSC 1337 ; File=... : <base64> BEL
+ * Kitty:  APC G f=100,a=T ; <base64> ESC \\  (or chunked with m=1)
+ *
+ * Returns undefined for any other input so normal key handling continues.
+ */
+export function imageFromOsc(data: string): { mediaType: ImageMediaType; data: string } | undefined {
+  // iTerm2 inline image: ESC ] 1337 ; File=<args> : <base64> (BEL or ST)
+  const iterm = /\x1b\]1337;File=([^:]*):([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)/.exec(data)
+  if (iterm !== null) {
+    const args = iterm[1] ?? ''
+    const base64 = iterm[2] ?? ''
+    const nameMatch = /name=([^;]+)/.exec(args)
+    const declared = nameMatch === null ? '' : Buffer.from(nameMatch[1] ?? '', 'base64').toString('utf8')
+    const mediaType = mediaTypeOfImage(declared) ?? sniffImageBase64(base64)
+    if (mediaType !== undefined) return { mediaType, data: base64 }
+  }
+
+  // Kitty graphics protocol: ESC _ G <key=value;...> ; <base64> ESC \
+  const kitty = /\x1b_G([^;]*);([A-Za-z0-9+/=]+)\x1b\\/.exec(data)
+  if (kitty !== null) {
+    const base64 = kitty[2] ?? ''
+    const mediaType = sniffImageBase64(base64)
+    if (mediaType !== undefined) return { mediaType, data: base64 }
+  }
+  return undefined
+}
+
+/** Guess a media type from the first bytes of a base64 payload. */
+function sniffImageBase64(base64: string): ImageMediaType | undefined {
+  if (base64.startsWith('iVBORw0KGgo')) return 'image/png'
+  if (base64.startsWith('/9j/')) return 'image/jpeg'
+  if (base64.startsWith('UklGR')) return 'image/webp'
+  if (base64.startsWith('R0lGOD')) return 'image/gif'
+  return undefined
+}
+
+/**
+ * Recognize a prompt that is just an image path or URL.
+ *
+ * Handles the forms terminals produce when a file is dragged in: a plain path,
+ * a quoted path, a `file://` URL, or a URL ending in an image extension.
+ */
+export function imageTargetFromText(text: string): string | undefined {
+  const trimmed = text.trim()
+  if (trimmed === '') return undefined
+  // Slash commands are never bare image paths; /image takes its own argument.
+  // An absolute path such as /root/x.png is not a command.
+  if (/^\/(help|status|session|model|copy|clear|exit|image)\b/.test(trimmed)) return undefined
+  const unquoted = (trimmed.startsWith('"') && trimmed.endsWith('"'))
+    || (trimmed.startsWith("'") && trimmed.endsWith("'"))
+    ? trimmed.slice(1, -1)
+    : trimmed
+  const isUrl = /^https?:\/\//i.test(unquoted)
+  const isFileUrl = unquoted.startsWith('file://')
+  const hasNewline = unquoted.includes('\n')
+  if (hasNewline) return undefined
+  // A path needs a separator so a bare word like "x.png" is not treated as a
+  // file, while relative paths such as "data/x.png" still are.
+  const looksLikePath = unquoted.includes('/') || unquoted.includes('\\')
+  if (!isUrl && !isFileUrl && !looksLikePath) {
+    return undefined
+  }
+  return mediaTypeOfImage(unquoted) === undefined ? undefined : unquoted
+}
+
 /** Prefix a prompt with the count of queued images. */
 function imagesPreview(question: string, images: readonly ImageAttachmentRef[]): string {
   return images.length === 0
@@ -283,26 +352,79 @@ function imagesPreview(question: string, images: readonly ImageAttachmentRef[]):
  * The TUI only queues references; the image reaches the model on the next
  * `ask()` call, so a user can attach several images before sending.
  */
-async function queueImage(path: string, attachments: AttachmentStore): Promise<ImageAttachmentRef> {
+/** Largest image the TUI will load, matching the tool's download cap. */
+const MAX_TUI_IMAGE_BYTES = 20 * 1024 * 1024
+
+/**
+ * Clean a dropped path.
+ *
+ * Terminals insert different forms when a file is dragged in: `file:///abs`,
+ * quoted paths, or paths with escaped spaces. This normalizes all of them.
+ */
+export function normalizeImageTarget(raw: string): string {
+  let value = raw.trim()
+  // Strip one layer of matching quotes.
+  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+    value = value.slice(1, -1)
+  }
+  if (value.startsWith('file://')) {
+    try {
+      value = fileURLToPath(value)
+    } catch {
+      value = value.slice('file://'.length)
+    }
+  }
+  // Terminals escape spaces in dropped paths as "\ ".
+  return value.replace(/\\ /g, ' ')
+}
+
+/** Media type from a path or URL extension, or undefined when unsupported. */
+function mediaTypeOfImage(target: string): ImageMediaType | undefined {
+  const lower = target.toLowerCase().split(/[?#]/, 1)[0] ?? target.toLowerCase()
+  if (lower.endsWith('.png')) return 'image/png'
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
+  if (lower.endsWith('.webp')) return 'image/webp'
+  if (lower.endsWith('.gif')) return 'image/gif'
+  return undefined
+}
+
+/**
+ * Load one image through the attachment seam.
+ *
+ * Accepts a local path (including dragged-in `file://` forms) or an http(s)
+ * URL. The TUI only queues references; the image reaches the model on the next
+ * `ask()` call, so a user can attach several images before sending.
+ */
+async function queueImage(target: string, attachments: AttachmentStore): Promise<ImageAttachmentRef> {
   const { readFile, stat } = await import('node:fs/promises')
   const { resolve } = await import('node:path')
-  const absolute = resolve(process.cwd(), path)
-  const info = await stat(absolute)
-  if (!info.isFile()) throw new Error(`not a file: ${path}`)
+  const cleaned = normalizeImageTarget(target)
 
-  const lower = path.toLowerCase()
-  const mediaType = lower.endsWith('.png') ? 'image/png'
-    : lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'image/jpeg'
-    : lower.endsWith('.webp') ? 'image/webp'
-    : lower.endsWith('.gif') ? 'image/gif'
-    : undefined
+  let data: Buffer
+  let name = cleaned
+  if (/^https?:\/\//i.test(cleaned)) {
+    const response = await fetch(cleaned, { redirect: 'follow' })
+    if (!response.ok) throw new Error(`download failed: HTTP ${response.status}`)
+    const declared = Number(response.headers.get('content-length') ?? '0')
+    if (declared > MAX_TUI_IMAGE_BYTES) throw new Error(`image is too large: ${cleaned}`)
+    data = Buffer.from(await response.arrayBuffer())
+    if (data.byteLength > MAX_TUI_IMAGE_BYTES) throw new Error(`image is too large: ${cleaned}`)
+    name = new URL(cleaned).pathname
+  } else {
+    const absolute = resolve(process.cwd(), cleaned)
+    const info = await stat(absolute)
+    if (!info.isFile()) throw new Error(`not a file: ${cleaned}`)
+    if (info.size > MAX_TUI_IMAGE_BYTES) throw new Error(`image is too large (${info.size} bytes)`)
+    data = await readFile(absolute)
+  }
+
+  const mediaType = mediaTypeOfImage(name) ?? mediaTypeOfImage(cleaned)
   if (mediaType === undefined) throw new Error('expected .png/.jpg/.jpeg/.webp/.gif')
 
-  const data = await readFile(absolute)
   const [ref] = await admitEncodedImages(attachments, [{
     mediaType,
     data: data.toString('base64'),
-    name: path,
+    name: cleaned,
   }])
   if (ref === undefined) throw new Error('image was not stored')
   return ref
@@ -389,7 +511,7 @@ export async function runTui(
       case '/image': {
         const target = text.slice('/image'.length).trim()
         if (target === '') {
-          addText(dim('usage: /image <path-to-png-or-jpg>'))
+          addText(dim('usage: /image <path|url>  (drag a file in, or paste a path)'))
           return true
         }
         if (attachments === undefined) {
@@ -492,10 +614,42 @@ export async function runTui(
   }
 
   editor.onSubmit = (text) => {
+    // A dragged file arrives as a bare path or file:// URL. Turn it into an
+    // /image command so dragging is enough; a prompt may still follow it.
+    const asImage = imageTargetFromText(text)
+    if (asImage !== undefined) {
+      void command(`/image ${asImage}`)
+      editor.setText('')
+      tui.requestRender()
+      return
+    }
     void submit(text)
   }
 
   tui.addInputListener((data) => {
+    // iTerm2 and Kitty paste images as OSC sequences. The editor drops their
+    // binary payload, so intercept them here and queue the image instead.
+    const pasted = imageFromOsc(data)
+    if (pasted !== undefined) {
+      if (attachments === undefined) {
+        addText(`${red('error')} attachments are not mounted`)
+        return
+      }
+      void admitEncodedImages(attachments, [{
+        mediaType: pasted.mediaType,
+        data: pasted.data,
+        name: 'pasted-image',
+      }]).then(([ref]) => {
+        if (ref === undefined) return
+        pendingImages.push(ref)
+        addText(`${green('✓')} queued pasted image (${ref.width}x${ref.height}) — ${pendingImages.length} image(s) for the next prompt`)
+        tui.requestRender()
+      }).catch((error: unknown) => {
+        addText(`${red('error')} ${error instanceof Error ? error.message : String(error)}`)
+        tui.requestRender()
+      })
+      return
+    }
     if (matchesKey(data, 'ctrl+d')) {
       finish()
       return
