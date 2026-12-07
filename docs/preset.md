@@ -37,7 +37,7 @@ src/core/preset/
 
 src/app/
 ├── preset-loader.ts   # YAML → PresetDefinition
-├── preset-resolver.ts # resolver key → 插件模块
+├── preset-resolver.ts # 内置键或相对路径 → 插件模块
 └── tui.ts             # 只依赖 AgentService
 ```
 
@@ -182,25 +182,37 @@ YAML 只产生数据，不执行代码。
 
 ## 6. Resolver 怎么找插件
 
-`src/app/preset-resolver.ts` 是唯一把名字映射到代码的地方：
+`src/app/preset-resolver.ts` 有两种解析方式：
+
+**内置键**：固定映射表，随项目发布：
 
 ```ts
 const modules = {
   'tool-memory': ...,
   'web-search-service': ...,
-  'web-search-deepseek': ...,
-  'web-search-tavily': ...,
-  'web-search-serper': ...,
-  'web-fetch-service': ...,
-  'web-fetch-deepseek': ...,
-  'web-fetch-tavily': ...,
-  'web-fetch-serper': ...,
-  'web-fetch-http': ...,
   'tool-web-search': ...,
-  'tool-web-fetch': ...,
   'tool-read-file': ...,
 }
 ```
+
+**相对路径**：以 `./` 或 `../` 开头时，按路径动态 `import()`：
+
+```yaml
+plugins:
+  - id: my-tool
+    name: ../plugins/my-tool/index.ts
+```
+
+路径从**宿主自己的 `app` 目录**解析：
+
+- 源码运行（tsx）：`src/app` → `src/plugins/...`
+- 编译运行（node）：`lib/app` → `lib/plugins/...`
+
+同一份 YAML 在两种模式下都能用，因为 `import.meta.url` 跟着当前运行的
+文件走。模块可以是 Cordis 插件模块（导出 `apply()`），也可以是
+`export default` 的插件对象。
+
+新增插件时，写模块 + 在 YAML 加一条即可，`src/app` 不需要改任何代码。
 
 `PresetRegistry` 不 import 这些模块，也不认识这些名字，只接受一个
 `resolve(name)` 函数。
@@ -426,7 +438,14 @@ fallbacks: [tavily, serper, http]
 `PresetRegistry` 用 `ctx.root.plugin(...)`，保证插件能访问 root 服务。
 这还不是 per-agent scope 隔离。
 
-### 13.3 不做运行时工具热更新
+### 13.3 相对路径插件的编译要求
+
+相对路径写的是**运行时真实存在的文件**。源码模式下写 `.ts`，编译模式下
+写 `.js`。两种模式共用一份 YAML 时，需要保证 `.ts` 和 `.js` 都在
+（例如构建产物与源码并存），或者按运行模式选择 preset 文件
+（`PRESET_FILE` 环境变量）。
+
+### 13.4 不做运行时工具热更新
 
 即使手动卸载工具，已 `open()` 的会话仍持有旧 schema。建议启动时确定
 preset，重启后生效。

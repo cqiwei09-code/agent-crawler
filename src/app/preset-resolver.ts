@@ -1,6 +1,31 @@
 import type { Plugin } from '@deepseek-ai/cordis'
+import { isPathRef, resolvePresetPath } from './preset-loader.ts'
 
 type ModuleLoader = () => Promise<Plugin>
+
+/**
+ * Load a plugin module from a path in the preset.
+ *
+ * This is the escape hatch for plugins that are not in the built-in table:
+ * write the module, add one YAML entry, and no app code changes.
+ */
+async function loadFromPath(name: string): Promise<Plugin> {
+  const file = resolvePresetPath(name)
+  let module: Record<string, unknown>
+  try {
+    module = await import(file)
+  } catch (error) {
+    throw new Error(
+      `preset plugin "${name}" failed to load from ${file}: ${(error as Error).message}`,
+    )
+  }
+  // A Cordis plugin module has an apply() function; named exports are services.
+  const plugin = typeof module.apply === 'function' ? module : module.default
+  if (plugin === undefined) {
+    throw new Error(`preset plugin "${name}" has no apply() and no default export (${file})`)
+  }
+  return plugin as Plugin
+}
 
 /**
  * Local preset plugin registry.
@@ -53,8 +78,14 @@ const modules: Record<string, ModuleLoader> = {
   ) as unknown as Plugin,
 }
 
-/** Resolve one preset plugin key to a Cordis plugin module. */
+/**
+ * Resolve one preset plugin entry to a Cordis plugin module.
+ *
+ * `name` is either a relative path (loaded from disk) or a built-in resolver
+ * key (looked up in the table above).
+ */
 export async function resolvePresetPlugin(name: string): Promise<Plugin> {
+  if (isPathRef(name)) return loadFromPath(name)
   const load = modules[name]
   if (load === undefined) {
     throw new Error(`unknown preset plugin: ${name}`)

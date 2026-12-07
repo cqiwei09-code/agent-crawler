@@ -1,9 +1,19 @@
 import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import type { PluginRef, PresetDefinition } from '../core/preset/index.ts'
 
 /** Default preset file, relative to the process working directory. */
 export const DEFAULT_PRESET_FILE = 'src/core/preset/standard.yml'
+
+/**
+ * Directory of this module: `src/app` from source, `lib/app` after build.
+ *
+ * A relative `name` in the preset is resolved from here, not from the YAML
+ * file, so plugins can live in the same tree as the host in both modes.
+ */
+const HOST_APP_DIR = fileURLToPath(new URL('.', import.meta.url))
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -66,4 +76,19 @@ export async function loadPresetFile(
     throw new Error(`failed to read preset "${path}": ${(error as Error).message}`)
   }
   return parsePreset(text)
+}
+
+/** A relative plugin path, distinguished from a built-in resolver key. */
+export function isPathRef(name: string): boolean {
+  return name.startsWith('./') || name.startsWith('../')
+}
+
+/**
+ * Resolve a relative plugin `name` to an absolute module specifier.
+ *
+ * Relative paths are resolved from the host's `app` directory, so the same
+ * preset works when running from source (`tsx`) and from the build (`node`).
+ */
+export function resolvePresetPath(name: string): string {
+  return resolve(HOST_APP_DIR, name)
 }
