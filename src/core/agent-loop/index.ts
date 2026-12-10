@@ -35,13 +35,17 @@ export interface AskOptions extends RunOptions {
   images?: readonly ImageAttachmentRef[]
 }
 
-/** Per-run hooks; used by the CLI to show progress. */
+/** Per-run hooks; used by the CLI and bench runner to show or trace progress. */
 export interface RunOptions {
   signal?: AbortSignal
-  onToolCall?: (name: string, argumentsJson: string) => void
-  onToolResult?: (name: string, result: string) => void
+  onToolCall?: (name: string, argumentsJson: string, callId: string) => void
+  onToolResult?: (name: string, result: string, callId: string) => void
   /** Override the per-turn round cap; the loop default applies when omitted. */
   maxRounds?: number
+  /** Soft Unix-ms deadline after which no further tool rounds are started. */
+  deadlineMs?: number
+  /** When true, request one final tool-free synthesis answer upon hitting maxRounds or deadlineMs. */
+  synthesizeOnLimit?: boolean
 }
 
 /** Selected provider/model route for a session. */
@@ -168,6 +172,9 @@ export class AgentLoop extends Service {
     const maxRounds = options.maxRounds ?? MAX_ROUNDS
     for (let round = 1; round <= maxRounds; round++) {
       options.signal?.throwIfAborted()
+      if (round > 1 && options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
+        break
+      }
 
       const result = await this.ctx.llm.complete({
         provider: route.provider,
@@ -192,7 +199,7 @@ export class AgentLoop extends Service {
       // otherwise serialize, and the model already asked for all of them.
       // Logs are still appended in call order, so replay stays deterministic.
       const outcomes = await Promise.all(calls.map(async (call) => {
-        options.onToolCall?.(call.name, call.arguments)
+        options.onToolCall?.(call.name, call.arguments, call.id)
         let content: readonly ContentBlock[]
         let isError = false
         let preview = ''
@@ -231,10 +238,36 @@ export class AgentLoop extends Service {
             isError,
           }),
         }, { surfaceOp: 'append' })
-        options.onToolResult?.(call.name, preview)
+        options.onToolResult?.(call.name, preview, call.id)
       }
     }
 
-    throw new Error(`agent reached ${options.maxRounds ?? MAX_ROUNDS} rounds without a final answer`)
+    if (options.synthesizeOnLimit === true) {
+      options.signal?.throwIfAborted()
+      session.append('user/message', createUserMessage({
+        content: [{
+          type: 'text',
+          text: '已达到检索轮数或时间预算上限，请立即停止调用工具，直接基于已获取的证据给出准确、简短的最终答案。',
+        }],
+        source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+      const synthesis = await this.ctx.llm.complete({
+        provider: route.provider,
+        model: route.model,
+        messages: session.deriveMessages(),
+        ...(tools.length === 0 ? {} : { tools, toolChoice: 'none' as const }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      })
+      session.append('assistant/message', {
+        turn,
+        step: maxRounds + 1,
+        message: synthesis.message,
+        ...(synthesis.usage === undefined ? {} : { usage: synthesis.usage }),
+      }, { surfaceOp: 'append' })
+      const finalText = textOf(synthesis.message.content).trim()
+      if (finalText.length > 0) return finalText
+    }
+
+    throw new Error(`agent reached ${maxRounds} rounds without a final answer`)
   }
 }

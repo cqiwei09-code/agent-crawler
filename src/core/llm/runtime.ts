@@ -24,6 +24,8 @@ export interface LlmRequest {
   messages: readonly Message[]
   /** Tool declarations visible for this request. */
   tools?: readonly ToolSchema[]
+  /** Whether the model may call tools on this turn (`auto` by default when `tools` are present). */
+  toolChoice?: 'auto' | 'none'
   signal?: AbortSignal
 }
 

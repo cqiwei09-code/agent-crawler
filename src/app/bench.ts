@@ -19,21 +19,32 @@ import { AgentService } from '../core/agent/index.ts'
 import { AgentLoop } from '../core/agent-loop/index.ts'
 import { LlmService } from '../core/llm/index.ts'
 import { PresetRegistry } from '../core/preset/index.ts'
+import type { PluginRef, PresetDefinition } from '../core/preset/index.ts'
 import { SessionStore } from '../core/session/index.ts'
 import { SystemPrompt } from '../core/system-prompt/index.ts'
 import { ToolRegistry } from '../core/tools/registry.ts'
 import * as deepseek from '../plugins/providers/deepseek/index.ts'
 import type { AttachmentStore } from '../plugins/attachment/index.ts'
 import type { BenchOptions } from './cli.ts'
-import { preparePrompt } from './bench-attachments.ts'
+import { preparePrompt, scrubSignedUrls } from './bench-attachments.ts'
 import { BENCH_PRESET_FILE, loadPresetFile } from './preset-loader.ts'
 import { resolvePresetPlugin } from './preset-resolver.ts'
 
+/** Soft deadline (140s) before the bench platform's 180s per-task hard kill. */
+const SOFT_DEADLINE_MS = 140_000
+
+/** Maximum tool-call rounds per bench task before final synthesis. */
+const BENCH_MAX_ROUNDS = 40
+
+/** Per-tool result preview cap in `trace.jsonl` (well below the 4 MiB trace limit). */
+const TRACE_RESULT_MAX_CHARS = 1_200
+
 /** One line of the trace file. */
-interface TraceLine {
+export interface TraceLine {
   seq: number
   turn: number
   time: number
+  end_time?: number
   role: 'system' | 'user' | 'context' | 'assistant' | 'tool'
   content?: string
   name?: string
@@ -45,20 +56,156 @@ interface TraceLine {
 interface BenchRunOptions {
   images?: readonly import('../core/llm/index.ts').ImageAttachmentRef[]
   maxRounds?: number
-  onToolCall?: (name: string, argumentsJson: string) => void
-  onToolResult?: (name: string, result: string) => void
+  deadlineMs?: number
+  synthesizeOnLimit?: boolean
+  onToolCall?: (name: string, argumentsJson: string, callId: string) => void
+  onToolResult?: (name: string, result: string, callId: string) => void
+}
+
+/** Slice text without leaving an unpaired UTF-16 high surrogate at the boundary. */
+function safeSlice(text: string, end: number): string {
+  if (end <= 0) return ''
+  if (end >= text.length) return text
+  const last = text.charCodeAt(end - 1)
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end)
 }
 
 /** Parse one tool-call argument string into an object for the trace. */
 function argsOf(raw: string): Record<string, unknown> {
   try {
-    const parsed: unknown = JSON.parse(raw)
+    const parsed: unknown = JSON.parse(scrubSignedUrls(raw))
     return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
       : {}
   } catch {
-    return { raw }
+    return { raw: scrubSignedUrls(raw) }
   }
+}
+
+/**
+ * Decode the target model id embedded in a Harness Bench temporary key.
+ *
+ * Runner keys have the form `<base64url("model:run:ws:uid:exp:modelId")>.<sig>`.
+ * Returns `undefined` for plain API keys or unexpected token shapes.
+ */
+export function inferBenchModel(key: string): string | undefined {
+  const payloadPart = key.split('.', 1)[0]
+  if (!payloadPart) return undefined
+  try {
+    const decoded = Buffer.from(payloadPart, 'base64url').toString('utf8')
+    if (!decoded.startsWith('model:')) return undefined
+    const parts = decoded.split(':')
+    const model = parts.slice(5).join(':').trim()
+    return model.length > 0 && /^[\w.-]+$/.test(model) ? model : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Map backend plugin names to their service provider ids. */
+const SEARCH_BACKEND_BY_PLUGIN: Readonly<Record<string, string>> = {
+  'web-search-tavily': 'tavily',
+  'web-search-serper': 'serper',
+  'web-search-deepseek': 'deepseek',
+}
+
+const FETCH_BACKEND_BY_PLUGIN: Readonly<Record<string, string>> = {
+  'web-fetch-tavily': 'tavily',
+  'web-fetch-firecrawl': 'firecrawl',
+  'web-fetch-deepseek': 'deepseek',
+  'web-fetch-serper': 'serper',
+  'web-fetch-http': 'http',
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Enable only the search/fetch backends whose API keys exist in `env`.
+ *
+ * This lets `bench.yml` use the full Tavily + Serper + Firecrawl + DeepSeek
+ * stack when repo `.env` credentials are present, while degrading cleanly to
+ * direct HTTP in zero-key environments without failing on missing-key checks.
+ */
+export function adaptBenchPreset(
+  preset: PresetDefinition,
+  env: NodeJS.ProcessEnv = process.env,
+): PresetDefinition {
+  const hasKey = (entry: PluginRef): boolean => {
+    if (!isRecord(entry.config)) return true
+    const keyEnv = entry.config['apiKeyEnv']
+    if (typeof keyEnv !== 'string' || keyEnv.trim() === '') return true
+    return Boolean(env[keyEnv.trim()]?.trim())
+  }
+
+  const activeSearch = new Set<string>()
+  const activeFetch = new Set<string>()
+
+  for (const entry of preset.plugins) {
+    if (entry.disabled === true) continue
+    const searchId = SEARCH_BACKEND_BY_PLUGIN[entry.name]
+    if (searchId !== undefined && hasKey(entry)) activeSearch.add(searchId)
+    const fetchId = FETCH_BACKEND_BY_PLUGIN[entry.name]
+    if (fetchId !== undefined && hasKey(entry)) activeFetch.add(fetchId)
+  }
+
+  const plugins: PluginRef[] = preset.plugins.map((entry) => {
+    if (entry.disabled === true) return entry
+
+    if (entry.name in SEARCH_BACKEND_BY_PLUGIN || entry.name in FETCH_BACKEND_BY_PLUGIN) {
+      return hasKey(entry) ? entry : { ...entry, disabled: true }
+    }
+
+    if (entry.name === 'web-search-service') {
+      if (activeSearch.size === 0) return { ...entry, disabled: true }
+      const cfg = isRecord(entry.config) ? entry.config : {}
+      const preferred = [cfg['provider'], cfg['fallback'], ...activeSearch]
+        .filter((item): item is string => typeof item === 'string' && activeSearch.has(item))
+      const unique = [...new Set(preferred)]
+      return {
+        ...entry,
+        config: {
+          ...cfg,
+          provider: unique[0] ?? 'none',
+          fallback: unique[1] ?? 'none',
+        },
+      }
+    }
+
+    if (entry.name === 'tool-web-search') {
+      return activeSearch.size === 0 ? { ...entry, disabled: true } : entry
+    }
+
+    if (entry.name === 'web-fetch-service') {
+      const cfg = isRecord(entry.config) ? entry.config : {}
+      const rawFallbacks = Array.isArray(cfg['fallbacks']) ? cfg['fallbacks'] : []
+      const preferred = [cfg['provider'], ...rawFallbacks, ...activeFetch]
+        .filter((item): item is string => typeof item === 'string' && activeFetch.has(item))
+      const unique = [...new Set(preferred)]
+      return {
+        ...entry,
+        config: {
+          ...cfg,
+          provider: unique[0] ?? 'http',
+          fallbacks: unique.slice(1),
+        },
+      }
+    }
+
+    return entry
+  })
+
+  return { ...preset, plugins }
+}
+
+/** Ignore broken-pipe errors when the runner closes stdout/stderr early. */
+function guardStdPipes(): void {
+  const ignoreEpipe = (error: NodeJS.ErrnoException): void => {
+    if (error.code === 'EPIPE') return
+  }
+  if (process.stderr.listenerCount('error') === 0) process.stderr.on('error', ignoreEpipe)
+  if (process.stdout.listenerCount('error') === 0) process.stdout.on('error', ignoreEpipe)
 }
 
 /**
@@ -75,12 +222,15 @@ export async function runBench(
   workdir: string,
   attachments: AttachmentStore,
 ): Promise<number> {
+  guardStdPipes()
   const started = Date.now()
   const trace: TraceLine[] = []
   let seq = 0
 
-  const push = (line: Omit<TraceLine, 'seq' | 'time'>): void => {
-    trace.push({ seq: seq++, time: Date.now(), ...line })
+  const push = (line: Omit<TraceLine, 'seq' | 'time'>): TraceLine => {
+    const entry: TraceLine = { seq: seq++, time: Date.now(), ...line }
+    trace.push(entry)
+    return entry
   }
 
   // Download images and files the prompt links, so the model sees the images
@@ -90,48 +240,67 @@ export async function runBench(
     process.stderr.write(`attachments: ${prepared.images.length} image(s), ${prepared.files.length} file(s)\n`)
   }
 
-  // Turn 0 is reserved for a pre-turn system prompt, which this agent does not
-  // record; the first user message is turn 1, matching the bench example.
   push({ turn: 1, role: 'user', content: prepared.prompt })
 
-  let turn = 1
+  const turn = 1
   let answer: string
   let toolCalls = 0
+  let rounds = 1
+  const pendingTools = new Map<string, TraceLine>()
+
   try {
     answer = await agent.run(prepared.prompt, {
       images: prepared.images,
-      // Bench tasks need multi-step search and reading; 60 rounds keeps a
-      // deep task from failing on the loop default while staying under the
-      // per-task time limit.
-      maxRounds: 60,
-      onToolCall: (name, args) => {
+      maxRounds: BENCH_MAX_ROUNDS,
+      deadlineMs: started + SOFT_DEADLINE_MS,
+      synthesizeOnLimit: true,
+      onToolCall: (name, args, callId) => {
+        if (pendingTools.size === 0) {
+          rounds++
+          push({ turn, role: 'assistant', content: '' })
+        }
         toolCalls++
-        push({ turn, role: 'assistant', content: '' })
-        push({ turn, role: 'tool', name, arguments: argsOf(args) })
+        // Initialize `result: ''` immediately so every tool record stays
+        // schema-valid (`result` is non-null) even under parallel calls or errors.
+        const record = push({
+          turn,
+          role: 'tool',
+          name,
+          arguments: argsOf(args),
+          result: '',
+        })
+        pendingTools.set(callId, record)
       },
-      onToolResult: (_name, result) => {
-        const last = trace[trace.length - 1]
-        // Keep the trace well under the 4 MiB submission limit: a long page
-        // result is not worth a rejected task.
-        if (last?.role === 'tool') last.result = result.slice(0, 800)
+      onToolResult: (_name, result, callId) => {
+        const target = pendingTools.get(callId)
+          ?? trace.find((item) => item.role === 'tool' && item.result === '')
+        pendingTools.delete(callId)
+        if (target !== undefined) {
+          target.result = safeSlice(scrubSignedUrls(result), TRACE_RESULT_MAX_CHARS)
+          target.end_time = Math.max(target.time, Date.now())
+        }
       },
     } satisfies BenchRunOptions)
+    answer = scrubSignedUrls(answer)
     push({ turn, role: 'assistant', content: answer })
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = scrubSignedUrls(error instanceof Error ? error.message : String(error))
     process.stderr.write(`agent error: ${message}\n`)
+    for (const pending of pendingTools.values()) {
+      if (pending.result === '') pending.result = `ERROR: ${message}`
+      pending.end_time = Math.max(pending.time, Date.now())
+    }
+    pendingTools.clear()
     push({ turn, role: 'assistant', content: `ERROR: ${message}` })
     answer = `ERROR: ${message}`
   }
 
-  // Per-task timing, written beside the trace so a run can be profiled even
-  // though the runner swallows stderr.
   const elapsedMs = Date.now() - started
   await writeFile(join(workdir, 'timing.json'), JSON.stringify({
-    prompt: options.prompt.slice(0, 120),
+    prompt: prepared.prompt.slice(0, 120),
     elapsedMs,
     toolCalls,
-    rounds: turn,
+    rounds,
     images: prepared.images.length,
     files: prepared.files.length,
     answer: answer.slice(0, 200),
@@ -150,15 +319,17 @@ export async function runBench(
   return 0
 }
 
-
 /**
  * Build a minimal host for one bench task and run it.
  *
- * The runner supplies the model URL and key, so this mounts only that route
- * plus the bench preset, runs the task, and releases the context. Keeping the
- * assembly here lets `main.ts` stay a thin dispatcher.
+ * The runner supplies the model URL and key, so this mounts that LLM route
+ * plus the adapted bench preset, runs the task, and releases the context.
  */
 export async function runBenchMain(bench: BenchOptions): Promise<number> {
+  const model = process.env['BENCH_MODEL']?.trim()
+    || inferBenchModel(bench.key)
+    || 'deepseek-flash'
+
   const ctx = new Context()
   try {
     await ctx.plugin(LlmService)
@@ -170,12 +341,11 @@ export async function runBenchMain(bench: BenchOptions): Promise<number> {
     await ctx.plugin(AgentLoop)
     await ctx.plugin(AgentService, {
       provider: 'deepseek',
-      // The bench model id is platform-specific. Override it with
-      // BENCH_MODEL when the runner's model is not the default route.
-      model: process.env['BENCH_MODEL']?.trim() || 'deepseek-flash',
+      model,
     })
     await ctx.plugin(PresetRegistry)
-    const preset = await loadPresetFile(BENCH_PRESET_FILE)
+    const rawPreset = await loadPresetFile(BENCH_PRESET_FILE)
+    const preset = adaptBenchPreset(rawPreset)
     await ctx.presets.mount(preset, resolvePresetPlugin)
 
     return await runBench(ctx.agent, bench, process.cwd(), ctx.attachments)

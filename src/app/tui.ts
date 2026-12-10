@@ -18,7 +18,7 @@ import {
   type SelectListTheme,
 } from '@mariozechner/pi-tui'
 import type { AgentService } from '../core/agent/index.ts'
-import { admitEncodedImages } from '../plugins/attachment/index.ts'
+import { admitEncodedImages, detectImage } from '../plugins/attachment/index.ts'
 import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '../plugins/attachment/index.ts'
 import type { WebSearchService } from '../plugins/websearch/service.ts'
 
@@ -346,12 +346,6 @@ function imagesPreview(question: string, images: readonly ImageAttachmentRef[]):
     : `[${images.length} image(s)] ${question}`
 }
 
-/**
- * Load one local image through the attachment seam.
- *
- * The TUI only queues references; the image reaches the model on the next
- * `ask()` call, so a user can attach several images before sending.
- */
 /** Largest image the TUI will load, matching the tool's download cap. */
 const MAX_TUI_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -392,8 +386,8 @@ function mediaTypeOfImage(target: string): ImageMediaType | undefined {
  * Load one image through the attachment seam.
  *
  * Accepts a local path (including dragged-in `file://` forms) or an http(s)
- * URL. The TUI only queues references; the image reaches the model on the next
- * `ask()` call, so a user can attach several images before sending.
+ * URL, falling back to byte-level format detection when a URL lacks an
+ * extension.
  */
 async function queueImage(target: string, attachments: AttachmentStore): Promise<ImageAttachmentRef> {
   const { readFile, stat } = await import('node:fs/promises')
@@ -403,7 +397,11 @@ async function queueImage(target: string, attachments: AttachmentStore): Promise
   let data: Buffer
   let name = cleaned
   if (/^https?:\/\//i.test(cleaned)) {
-    const response = await fetch(cleaned, { redirect: 'follow' })
+    const response = await fetch(cleaned, {
+      redirect: 'follow',
+      headers: { 'user-agent': 'AgentCrawler/0.1' },
+      signal: AbortSignal.timeout(30_000),
+    })
     if (!response.ok) throw new Error(`download failed: HTTP ${response.status}`)
     const declared = Number(response.headers.get('content-length') ?? '0')
     if (declared > MAX_TUI_IMAGE_BYTES) throw new Error(`image is too large: ${cleaned}`)
@@ -418,16 +416,20 @@ async function queueImage(target: string, attachments: AttachmentStore): Promise
     data = await readFile(absolute)
   }
 
-  const mediaType = mediaTypeOfImage(name) ?? mediaTypeOfImage(cleaned)
-  if (mediaType === undefined) throw new Error('expected .png/.jpg/.jpeg/.webp/.gif')
+  let mediaType = mediaTypeOfImage(name) ?? mediaTypeOfImage(cleaned)
+  if (mediaType === undefined) {
+    try {
+      mediaType = (await detectImage(data)).mediaType
+    } catch {
+      throw new Error('expected .png/.jpg/.jpeg/.webp/.gif')
+    }
+  }
 
-  const [ref] = await admitEncodedImages(attachments, [{
+  return attachments.saveImageValidated({
+    data: new Uint8Array(data),
     mediaType,
-    data: data.toString('base64'),
     name: cleaned,
-  }])
-  if (ref === undefined) throw new Error('image was not stored')
-  return ref
+  })
 }
 
 /** Open the interactive chat UI and resolve when the user exits. */
@@ -490,7 +492,7 @@ export async function runTui(
           '  /status    show provider/model and tool status',
           '  /session   show the current session',
           '  /model     show the current provider/model',
-          '  /image     queue a local image for the next prompt (/image <path>)',
+          '  /image     queue a local image or URL for the next prompt (/image <path|url>)',
           '  /copy      copy the latest assistant answer',
           '  /clear     clear the transcript',
           '  /exit      exit',
@@ -563,7 +565,7 @@ export async function runTui(
     transcript.addChild(loader)
     loader.start()
     controller = new AbortController()
-    let activeTool: ToolCallRow | undefined
+    const activeTools = new Map<string, ToolCallRow>()
 
     const keepLoaderAtBottom = (): void => {
       transcript.removeChild(loader)
@@ -575,17 +577,18 @@ export async function runTui(
       const answer = await conversation.ask(question, {
         signal: controller.signal,
         images,
-        onToolCall: (name, args) => {
+        onToolCall: (name, args, callId) => {
           status.setTool(name)
           const row = new ToolCallRow(name, args)
-          activeTool = row
+          activeTools.set(callId, row)
           transcript.addChild(row)
           keepLoaderAtBottom()
         },
-        onToolResult: (_name, result) => {
-          status.setTool('tools ready')
-          activeTool?.complete(result)
-          activeTool = undefined
+        onToolResult: (_name, result, callId) => {
+          const row = activeTools.get(callId)
+          activeTools.delete(callId)
+          if (activeTools.size === 0) status.setTool('tools ready')
+          row?.complete(result)
           tui.requestRender()
         },
       })
@@ -598,8 +601,10 @@ export async function runTui(
       loader.stop()
       transcript.removeChild(loader)
       const message = error instanceof Error ? error.message : String(error)
-      activeTool?.complete(`Tool error: ${message}`)
-      activeTool = undefined
+      for (const row of activeTools.values()) {
+        row.complete(`Tool error: ${message}`)
+      }
+      activeTools.clear()
       addText(`${red('error')} ${message}`)
       status.setTool('tools ready')
     } finally {

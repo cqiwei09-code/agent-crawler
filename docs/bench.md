@@ -49,7 +49,7 @@ Runner 在每题的独立临时目录启动 Agent，Agent 结束后读取结果�
 ```json
 {"seq":0,"turn":1,"time":1788048000000,"role":"user","content":"..."}
 {"seq":1,"turn":1,"time":1788048000040,"role":"assistant","content":""}
-{"seq":2,"turn":1,"time":1788048000050,"role":"tool","name":"write_file","arguments":{},"result":"..."}
+{"seq":2,"turn":1,"time":1788048000050,"end_time":1788048000090,"role":"tool","name":"web_search","arguments":{"query":"..."},"result":"..."}
 {"seq":3,"turn":1,"time":1788048000120,"role":"assistant","content":"42"}
 ```
 
@@ -57,87 +57,69 @@ Runner 在每题的独立临时目录启动 Agent，Agent 结束后读取结果�
 
 - `seq` 从 0 连续编号；
 - `turn` 从 1 开始，首轮前的系统提示用 0；
-- `time` 是 Unix 毫秒；
-- role 只能是 `system` / `user` / `context` / `assistant` / `tool`；
-- 每次 tool 调用在同一条记录里填 `name`、对象 `arguments`、`result`；
-- 附件只保留编号，**不要写带签名的链接**。
+- `time`（及可选 `end_time >= time`）是 Unix 毫秒；
+- `role` 只能是 `system` / `user` / `context` / `assistant` / `tool`；
+- 每次 `tool` 调用在同一条记录里必填非空 `name`、对象 `arguments`、字符串 `result`（缺 `result` 会被本地 `ValidateTrace` 判为 `output_error`）；
+- 附件只保留编号，**不要写带 `?ticket=` 签名的链接**。
 
 ## 4. 我们的实现
 
-### 4.1 入口
+### 4.1 入口与环境变量
 
-`src/app/cli.ts` 识别 bench 三参数，`src/main.ts` 分发到 `runBenchMain`。
+`src/main.ts` 先尝试加载当前工作目录 `.env`，再回退加载仓库根目录 `.env`（不覆盖已有环境变量），因此 Runner 在临时目录启动 `crawler` 时仍能读取仓库配置的搜索/抓取凭据。`src/app/cli.ts` 识别 bench 参数并分发到 `runBenchMain`。
 
-### 4.2 组装
+### 4.2 组装与自适应 Preset
 
-`src/app/bench.ts` 的 `runBenchMain` 构建最小宿主：
+`src/app/bench.ts` 的 `runBenchMain` 构建宿主并挂载 `src/app/presets/bench.yml`：
 
 ```text
 LlmService
-deepseek provider  ← 用 Runner 给的 baseURL 和 key
+deepseek provider  ← 用 Runner 给的 baseURL 和 key（带 429/5xx 瞬态重试）
 SystemPrompt / SessionStore / ToolRegistry / AgentLoop / AgentService
-PresetRegistry ← 挂 src/app/presets/bench.yml
+PresetRegistry ← adaptBenchPreset(src/app/presets/bench.yml)
 ```
 
-bench preset 不依赖 Tavily/Serper key，只用 HTTP 抓取 + Firecrawl（Keyless）。
+`adaptBenchPreset` 会根据环境变量自动裁剪未配置密钥的后端：
 
-### 4.3 模型名
+- 仓库 `.env` 配有 `TAVILY_API_KEY` / `SERPER_API_KEY` / `FIRECRAWL_API_KEY` / `DEEPSEEK_API_KEY` 时，完整启用 `web_search`（多源并行去重）与 `web_fetch` 多级回退链；
+- 无密钥环境下自动跳过需密钥的后端，退化为直连 `http` 抓取并关闭空的 `web_search`，保证测试与零配置环境稳定运行。
 
-Runner 不传模型名，由 `BENCH_MODEL` 环境变量指定，默认 `deepseek-flash`。
-从 Runner 的 key（base64）里能看到实际模型是 `deepseek-v4.1-flash`。
+### 4.3 模型名推断
 
-### 4.4 附件
+优先级：`BENCH_MODEL` 环境变量 > `inferBenchModel(bench.key)`（从临时凭据 base64url 载荷 `model:<run>:<ws>:<uid>:<exp>:<model>` 解出实际模型名，如 `deepseek-v4.1-flash`）> 默认 `deepseek-flash`。
 
-`src/app/bench-attachments.ts` 从 prompt 里提取：
+### 4.4 多模态与文件附件
 
-- `![label](url)` → 下载 → 附件服务 → 作为图片输入；
-- `[label](url)` → 下载到工作目录 → 提示词里写路径，模型用 `read_file` 读。
-
-### 4.5 轮数
-
-bench 任务需要多步检索，默认 24 轮不够。`runBench` 传 `maxRounds: 60`。
-
-## 5. 已知问题
-
-### 5.1 附件下载 403
-
-Runner 的附件 URL 带一次性 ticket：
+Runner 注入的附件地址形如：
 
 ```text
 https://bench.ainami.tech:3071/assets/<run>/<ws>/0?ticket=<signed>
 ```
 
-实测下载返回：
+注意两点：
 
-```json
-{"code":"denied","message":"权限不足或授权已失效"}
-```
+1. URL 路径（`/0`）没有 `.png`/`.jpg` 扩展名；
+2. `ticket` 自单题启动起约有 **240 秒**有效期（运行期内可直接下载，事后手工重放才会返回 `403`）。
 
-带 session token 也一样。推测 ticket 被 Runner 先消费（用于判分），或有时效。
-影响「根据索引图找到」类题目——模型看不到图，只能靠文字线索。
+`src/app/bench-attachments.ts` 的 `preparePrompt`：
 
-### 5.2 耗时接近上限
+- 下载后先用 `detectImage`（`sharp` 字节级解码）识别真实图片格式，经 `ctx.attachments.saveImageValidated` 规范化落盘并随首条用户消息作为多模态图片发送（同时保留提示词中的普通网页参考链接供 `web_fetch` 访问）；
+- 非图片附件按 `Content-Type` 推断扩展名写入任务工作目录，提示词内注明相对文件名供 `read_file` 读取；
+- 全链路用 `scrubSignedUrls` 擦除所有 `?ticket=` 签名参数，避免泄露到 `trace.jsonl`。
 
-实测单题耗时 50–149 秒，平台上限 180 秒。多步题余量不大。
+### 4.5 并发轨迹配对、超时收束与抗网关抖动
 
-### 5.3 平台 502
+- **并发工具轨迹**：同一轮并行调用多个工具时，`AgentLoop` 透传 `callId`，`runBench` 按 `callId` 配对 `onToolCall` / `onToolResult` 并预置 `result: ''` 与 `end_time`，防止前序工具缺 `result` 触发 `output_error`。
+- **软超时与轮数收束**：设置 `maxRounds: 40`、`SOFT_DEADLINE_MS: 140_000` 和 `synthesizeOnLimit: true`。到达轮数或 140 秒软预算时（早于平台 180 秒硬超时），追加一次 `toolChoice: 'none'` 收束请求，基于已收集证据直接生成最终答案。
+- **瞬态重试**：`OpenAICompatibleAdapter` 对 `408/429/500/502/503/504` 及瞬态网络错误最多自动重试 3 次。
 
-一次运行中出现 `502 Bad Gateway`，属于平台侧问题，可用 `--resume` 续跑。
-
-## 6. 跑分命令
+## 5. 跑分与调试命令
 
 ```sh
+pnpm build             # 修改代码后必须重新编译（全局 crawler 软链指向 lib/main.js）
 harness-bench run --data-id websearch-bench@v1 -- crawler
 harness-bench run --data-id websearch-bench@v1 --rerun -- crawler
 harness-bench run --resume <run_id>
 ```
 
-`--data-id` 选 Bench 版本，`--rerun` 新开一轮，`--resume` 按 run_id 续跑。
-
-## 7. 调试注意事项
-
-**不要用重定向 stdout 的 wrapper 调试**。Runner 从 Agent 的 stdout 读
-`<hb_result>`；把 stdout 重定向到文件会让它收到空输出，显示 `output_error`，
-而程序本身可能完全正常。
-
-正确做法是把日志写 stderr，stdout 只留结果标记。
+**调试注意事项**：Runner 从 Agent 的 `stdout` 读取 `<hb_result>`；调试日志务必只写 `stderr`，切勿用重定向 `stdout` 的包装脚本。

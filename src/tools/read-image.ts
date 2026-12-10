@@ -4,7 +4,7 @@
 import { readFile as readFileAsync, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { admitEncodedImages } from '../plugins/attachment/index.ts'
+import { detectImage } from '../plugins/attachment/index.ts'
 import type { ImageMediaType } from '../plugins/attachment/index.ts'
 
 /** Cordis plugin name used by diagnostics. */
@@ -21,16 +21,6 @@ export interface Config {
 
 /** Hard cap on downloaded or read image bytes before admission. */
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
-
-/** Media type from a file extension, or undefined when unsupported. */
-function mediaTypeOf(path: string): ImageMediaType | undefined {
-  const lower = path.toLowerCase()
-  if (lower.endsWith('.png')) return 'image/png'
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
-  if (lower.endsWith('.webp')) return 'image/webp'
-  if (lower.endsWith('.gif')) return 'image/gif'
-  return undefined
-}
 
 /** Whether `target` is the root or lives below it. */
 function isInside(root: string, target: string): boolean {
@@ -55,9 +45,15 @@ async function readLocal(root: string, requested: string): Promise<{ data: Buffe
   return { data: await readFileAsync(targetReal), name: targetReal }
 }
 
-/** Download one image URL with a size cap. */
-async function readUrl(url: string): Promise<{ data: Buffer; name: string }> {
-  const response = await fetch(url, { redirect: 'follow' })
+/** Download one image URL with a size cap and timeout. */
+async function readUrl(url: string, signal?: AbortSignal): Promise<{ data: Buffer; name: string }> {
+  const timeout = AbortSignal.timeout(30_000)
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const response = await fetch(url, {
+    redirect: 'follow',
+    headers: { 'user-agent': 'AgentCrawler/0.1' },
+    signal: combined,
+  })
   if (!response.ok) throw new Error(`image download failed: HTTP ${response.status} for ${url}`)
   const length = Number(response.headers.get('content-length') ?? '0')
   if (length > MAX_IMAGE_BYTES) throw new Error(`image is too large (${length} bytes): ${url}`)
@@ -69,8 +65,9 @@ async function readUrl(url: string): Promise<{ data: Buffer; name: string }> {
 /**
  * Read-image tool plugin (`read_image`).
  *
- * The tool admits the image through `ctx.attachments` and returns the durable
- * reference; the model sees the image on the next request.
+ * The tool inspects the actual image bytes (so URLs without `.png`/`.jpg`
+ * extensions still work), admits the image through `ctx.attachments`, and
+ * returns the durable reference so the model sees the image on the next turn.
  */
 export function apply(ctx: Context, config: Config = {}): void {
   const root = resolve(config.root ?? process.cwd())
@@ -86,7 +83,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       required: ['path'],
       additionalProperties: false,
     },
-    async execute(rawArgs) {
+    async execute(rawArgs, signal) {
       if (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs)) {
         throw new Error('arguments must be an object')
       }
@@ -95,20 +92,21 @@ export function apply(ctx: Context, config: Config = {}): void {
       const value = requested.trim()
 
       const loaded = /^https?:\/\//i.test(value)
-        ? await readUrl(value)
+        ? await readUrl(value, signal)
         : await readLocal(root, value)
 
-      const mediaType = mediaTypeOf(loaded.name)
-      if (mediaType === undefined) {
-        throw new Error(`unsupported image type (expected .png/.jpg/.jpeg/.webp/.gif): ${value}`)
+      let mediaType: ImageMediaType
+      try {
+        mediaType = (await detectImage(loaded.data)).mediaType
+      } catch {
+        throw new Error(`unsupported image type (expected PNG/JPEG/WebP/GIF): ${value}`)
       }
 
-      const [ref] = await admitEncodedImages(ctx.attachments, [{
+      const ref = await ctx.attachments.saveImageValidated({
+        data: new Uint8Array(loaded.data),
         mediaType,
-        data: loaded.data.toString('base64'),
         name: value,
-      }])
-      if (ref === undefined) throw new Error('image was not stored')
+      })
 
       // Return the image block itself so the model sees the picture in this
       // turn; the text block carries the reference for the log and the model.

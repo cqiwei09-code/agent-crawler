@@ -4,6 +4,7 @@
  * capability plugins declared by the preset YAML.
  */
 
+import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { AgentService } from './core/agent/index.ts'
 import { AgentLoop } from './core/agent-loop/index.ts'
@@ -22,6 +23,9 @@ import { loadPresetFile } from './app/preset-loader.ts'
 import { resolvePresetPlugin } from './app/preset-resolver.ts'
 import { runTopic } from './app/run.ts'
 import { runTui } from './app/tui.ts'
+
+/** Repo-root `.env`, fallback when invoked outside the repo (for example by a bench runner). */
+const REPO_ENV_FILE = fileURLToPath(new URL('../.env', import.meta.url))
 
 /** LLM routes the CLI can select with LLM_PROVIDER. */
 const LLM_PROVIDERS = ['deepseek', 'seed', 'openai-responses', 'gemini'] as const
@@ -47,10 +51,18 @@ function env(name: string): string | undefined {
   return value ? value : undefined
 }
 
-/** Load `.env` from the working directory when it exists. */
+/**
+ * Load `.env` from the working directory first, then fill any remaining keys
+ * from the repo root `.env` (`process.loadEnvFile` never overwrites existing keys).
+ */
 function loadDotEnv(): void {
   try {
     process.loadEnvFile()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  try {
+    process.loadEnvFile(REPO_ENV_FILE)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
@@ -128,11 +140,11 @@ async function main(): Promise<void> {
     return
   }
 
+  const deepseekKey = env('DEEPSEEK_API_KEY')
+  const deepseekBaseURL = env('DEEPSEEK_BASE_URL')
   const ctx = new Context()
   try {
     await ctx.plugin(LlmService)
-    const deepseekKey = env('DEEPSEEK_API_KEY')
-    const deepseekBaseURL = env('DEEPSEEK_BASE_URL')
     await ctx.plugin(deepseek, {
       ...(deepseekKey ? { apiKey: deepseekKey } : {}),
       ...(deepseekBaseURL ? { baseURL: deepseekBaseURL } : {}),

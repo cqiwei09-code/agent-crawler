@@ -1,9 +1,9 @@
 # Harness Bench composition.
 #
-# The runner supplies the model URL and key per task, so this preset avoids
-# providers that need their own keys. Web access uses the direct HTTP backend
-# and Firecrawl (which falls back to Keyless), so a bench run needs no
-# Tavily/Serper credentials.
+# Uses the full search + fetch + multimodal stack when provider keys are
+# present in the environment or repo `.env`. `adaptBenchPreset` in `bench.ts`
+# automatically skips any backend whose API key is unset, so zero-key test
+# runs still fall back cleanly to direct HTTP fetching.
 
 id: bench
 
@@ -13,31 +13,70 @@ plugins:
     config:
       root: .agent-crawler/attachments
 
-  # Search is off by default: the bench model URL is task-specific and may not
-  # expose a search endpoint. Enable it only if a bench needs it and the
-  # endpoint is known.
   - id: web-search-service
     name: web-search-service
     config:
-      provider: deepseek
-      fallback: none
-      strategy: cascade
-    disabled: true
+      provider: tavily
+      fallback: serper
+      strategy: parallel
+
+  - id: web-search-tavily
+    name: web-search-tavily
+    config:
+      apiKeyEnv: TAVILY_API_KEY
+      baseURLEnv: TAVILY_BASE_URL
+
+  - id: web-search-serper
+    name: web-search-serper
+    config:
+      apiKeyEnv: SERPER_API_KEY
+      baseURLEnv: SERPER_BASE_URL
+
+  - id: web-search-deepseek
+    name: web-search-deepseek
+    config:
+      apiKeyEnv: DEEPSEEK_API_KEY
+      baseURLEnv: DEEPSEEK_BASE_URL
 
   - id: web-fetch-service
     name: web-fetch-service
     config:
-      # HTTP only: the Keyless Firecrawl tier rate-limits quickly under a
-      # bench run, and a rate-limited fetch is worse than no fallback.
-      provider: http
-      fallbacks: []
+      provider: tavily
+      fallbacks:
+        - firecrawl
+        - deepseek
+        - http
+        - serper
+
+  - id: web-fetch-tavily
+    name: web-fetch-tavily
+    config:
+      apiKeyEnv: TAVILY_API_KEY
+      baseURLEnv: TAVILY_BASE_URL
+
+  - id: web-fetch-firecrawl
+    name: web-fetch-firecrawl
+    config:
+      apiKeyEnv: FIRECRAWL_API_KEY
+      baseURLEnv: FIRECRAWL_BASE_URL
+
+  - id: web-fetch-deepseek
+    name: web-fetch-deepseek
+    config:
+      apiKeyEnv: DEEPSEEK_API_KEY
+      baseURLEnv: DEEPSEEK_BASE_URL
+
+  - id: web-fetch-serper
+    name: web-fetch-serper
+    config:
+      apiKeyEnv: SERPER_API_KEY
+      baseURLEnv: SERPER_SCRAPE_BASE_URL
 
   - id: web-fetch-http
     name: web-fetch-http
 
   - id: tool-web-search
     name: tool-web-search
-    disabled: true
 
   - id: tool-web-fetch
     name: tool-web-fetch

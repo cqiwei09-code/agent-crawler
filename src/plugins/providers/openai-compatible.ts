@@ -71,6 +71,33 @@ interface WireResponse {
   usage?: WireUsage
 }
 
+/** Maximum attempts for transient gateway errors (429 / 5xx). */
+const MAX_ATTEMPTS = 3
+
+/** HTTP statuses worth retrying on a transient gateway hiccup. */
+function isTransientStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504
+}
+
+/** Sleep briefly before a retry, aborting immediately if the caller cancelled. */
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('aborted'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new Error('aborted'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 /** Read the visible text of a message. */
 function textOf(content: readonly ContentBlock[]): string {
   return content
@@ -247,8 +274,6 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
     if (!this.apiKey) throw new Error(`${this.label} API key is not set`)
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/chat/completions`
-    const timeout = AbortSignal.timeout(120_000)
-    const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
     const resolveImage = this.resolveImage
     const messages: WireMessage[] = []
     // OpenAI tool messages are text-only. Images a tool returned are sent in a
@@ -271,34 +296,52 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
       if (message.role === 'tool') pendingToolImages.push(...imagesOf(message.content))
     }
     await flushToolImages()
-    const body = {
+    const body = JSON.stringify({
       model: request.model,
       messages,
       ...(request.tools?.length ? {
         tools: request.tools.map(toWireTool),
-        tool_choice: 'auto',
+        tool_choice: request.toolChoice ?? 'auto',
       } : {}),
-    }
+    })
 
-    let response: Response
-    try {
-      response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${this.apiKey}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify(body),
-        signal,
-      })
-    } catch (error) {
-      if (signal.aborted) throw new Error(`${this.label} request aborted or timed out: ${url}`)
-      throw new Error(`${this.label} request failed: ${(error as Error).message}`)
-    }
+    let text = ''
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      const timeout = AbortSignal.timeout(90_000)
+      const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
-    const text = await response.text()
-    if (!response.ok) {
-      throw new Error(`${this.label} ${response.status}: ${text.slice(0, 2_000) || response.statusText}`)
+      let response: Response
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${this.apiKey}`,
+            'content-type': 'application/json',
+          },
+          body,
+          signal,
+        })
+      } catch (error) {
+        if (request.signal?.aborted) {
+          throw new Error(`${this.label} request aborted or timed out: ${url}`)
+        }
+        if (attempt < MAX_ATTEMPTS) {
+          await delay(600 * attempt, request.signal)
+          continue
+        }
+        if (signal.aborted) throw new Error(`${this.label} request aborted or timed out: ${url}`)
+        throw new Error(`${this.label} request failed: ${(error as Error).message}`)
+      }
+
+      text = await response.text()
+      if (!response.ok) {
+        if (attempt < MAX_ATTEMPTS && isTransientStatus(response.status) && !request.signal?.aborted) {
+          await delay(600 * attempt, request.signal)
+          continue
+        }
+        throw new Error(`${this.label} ${response.status}: ${text.slice(0, 2_000) || response.statusText}`)
+      }
+      break
     }
 
     let payload: WireResponse
