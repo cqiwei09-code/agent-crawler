@@ -5,9 +5,9 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
-import type { AgentConversation, RunOptions } from '../agent-loop/index.ts'
+import type { AgentConversation, AskOptions } from '../agent-loop/index.ts'
 
-export type { RunOptions } from '../agent-loop/index.ts'
+export type { AskOptions, RunOptions } from '../agent-loop/index.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -54,7 +54,7 @@ export class AgentService extends Service {
    * @param topic - the user's research topic.
    * @param options - cancellation and progress hooks.
    */
-  async run(topic: string, options: RunOptions = {}): Promise<string> {
+  async run(topic: string, options: AskOptions = {}): Promise<string> {
     const question = topic.trim()
     if (!question) throw new Error('topic is required')
 
