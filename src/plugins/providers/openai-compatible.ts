@@ -72,7 +72,13 @@ interface WireResponse {
 }
 
 /** Maximum attempts for transient gateway errors (429 / 5xx). */
-const MAX_ATTEMPTS = 3
+const MAX_ATTEMPTS = 5
+
+/** Exponential backoff (1s, 2s, 4s, 8s) with small jitter for transient gateway hiccups. */
+function retryDelayMs(attempt: number): number {
+  const base = Math.min(8_000, 1_000 * (2 ** (attempt - 1)))
+  return base + Math.floor(Math.random() * 400)
+}
 
 /** HTTP statuses worth retrying on a transient gateway hiccup. */
 function isTransientStatus(status: number): boolean {
@@ -326,7 +332,7 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
           throw new Error(`${this.label} request aborted or timed out: ${url}`)
         }
         if (attempt < MAX_ATTEMPTS) {
-          await delay(600 * attempt, request.signal)
+          await delay(retryDelayMs(attempt), request.signal)
           continue
         }
         if (signal.aborted) throw new Error(`${this.label} request aborted or timed out: ${url}`)
@@ -336,7 +342,7 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
       text = await response.text()
       if (!response.ok) {
         if (attempt < MAX_ATTEMPTS && isTransientStatus(response.status) && !request.signal?.aborted) {
-          await delay(600 * attempt, request.signal)
+          await delay(retryDelayMs(attempt), request.signal)
           continue
         }
         throw new Error(`${this.label} ${response.status}: ${text.slice(0, 2_000) || response.statusText}`)

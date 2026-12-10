@@ -342,7 +342,7 @@ test('AgentLoop synthesizes a final tool-free answer when synthesizeOnLimit is e
   }
 })
 
-test('projectMessagesForLlm folds stale tool outputs and drops initial images from round 3 onward', () => {
+test('projectMessagesForLlm drops initial images from round 3 and compacts stale tool outputs in cache-stable epochs', () => {
   const imageRef = {
     attachmentId: AttachmentId(`sha256:${'a'.repeat(64)}`),
     mediaType: 'image/png' as const,
@@ -351,44 +351,46 @@ test('projectMessagesForLlm folds stale tool outputs and drops initial images fr
     height: 10,
   }
   const longText = 'X'.repeat(2_000)
-  const messages = [
-    createUserMessage({
-      content: [
-        { type: 'text', text: '看图找信息' },
-        { type: 'image', attachment: imageRef },
-      ],
-      source: { kind: 'user' },
-    }),
+  const makeRound = (n: number) => [
     createAssistantMessage({
-      content: [{ type: 'tool-call', id: ToolCallId('c1'), name: 'web_fetch', arguments: '{}' }],
+      content: [{ type: 'tool-call', id: ToolCallId(`c${n}`), name: 'web_fetch', arguments: '{}' }],
       source: { provider: 'mock', model: 'm' },
     }),
-    createToolResultMessage({ callId: ToolCallId('c1'), content: [{ type: 'text', text: longText }] }),
-    createAssistantMessage({
-      content: [{ type: 'tool-call', id: ToolCallId('c2'), name: 'web_fetch', arguments: '{}' }],
-      source: { provider: 'mock', model: 'm' },
-    }),
-    createToolResultMessage({ callId: ToolCallId('c2'), content: [{ type: 'text', text: longText }] }),
-    createAssistantMessage({
-      content: [{ type: 'tool-call', id: ToolCallId('c3'), name: 'web_fetch', arguments: '{}' }],
-      source: { provider: 'mock', model: 'm' },
-    }),
-    createToolResultMessage({ callId: ToolCallId('c3'), content: [{ type: 'text', text: longText }] }),
+    createToolResultMessage({ callId: ToolCallId(`c${n}`), content: [{ type: 'text', text: longText }] }),
   ]
+  const userMsg = createUserMessage({
+    content: [
+      { type: 'text', text: '看图找信息' },
+      { type: 'image', attachment: imageRef },
+    ],
+    source: { kind: 'user' },
+  })
+  const sixRounds = [userMsg, ...makeRound(1), ...makeRound(2), ...makeRound(3), ...makeRound(4), ...makeRound(5), ...makeRound(6)]
 
   // Round 2 still keeps the initial image.
-  const r2 = projectMessagesForLlm(messages, 2)
+  const r2 = projectMessagesForLlm(sixRounds.slice(0, 3), 2)
   assert.equal(r2[0]?.content.some((b) => b.type === 'image'), true)
 
-  // Round 3 drops the initial image, folds round 1's long tool result, and keeps rounds 2 & 3 intact.
-  const r3 = projectMessagesForLlm(messages, 3)
+  // Round 3 drops the initial image but keeps early tool outputs intact so rounds 3–6 share a stable KV-cache prefix.
+  const r3 = projectMessagesForLlm(sixRounds.slice(0, 7), 3)
   assert.equal(r3[0]?.content.some((b) => b.type === 'image'), false)
-  const t1 = r3[2]?.content[0]
-  const t2 = r3[4]?.content[0]
-  const t3 = r3[6]?.content[0]
-  assert.ok(t1?.type === 'text' && t1.text.includes('历史工具输出已折叠') && t1.text.length < 700)
-  assert.ok(t2?.type === 'text' && t2.text.length === 2_000)
-  assert.ok(t3?.type === 'text' && t3.text.length === 2_000)
+  const r3t1 = r3[2]?.content[0]
+  assert.ok(r3t1?.type === 'text' && r3t1.text.length === 2_000)
+
+  // Once 6 assistant rounds exist (4 stale rounds = 1 epoch), rounds 1–4 are folded in one batch while rounds 5–6 stay full.
+  const r7 = projectMessagesForLlm(sixRounds, 7)
+  for (const idx of [2, 4, 6, 8]) {
+    const block = r7[idx]?.content[0]
+    assert.ok(block?.type === 'text' && block.text.includes('历史工具输出已折叠') && block.text.length < 700)
+  }
+  for (const idx of [10, 12]) {
+    const block = r7[idx]?.content[0]
+    assert.ok(block?.type === 'text' && block.text.length === 2_000)
+  }
+
+  // Round 8 adds round 7 without mutating any prefix message from rounds 1–6 (KV-cache hit).
+  const r8 = projectMessagesForLlm([...sixRounds, ...makeRound(7)], 8)
+  assert.deepEqual(r8.slice(0, r7.length), r7)
 })
 
 test('focusContent extracts relevant context windows around keywords', () => {
