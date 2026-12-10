@@ -74,9 +74,6 @@ const MAX_ROUNDS = 24
 /** Number of recent assistant/tool rounds whose full tool results remain uncompressed. */
 const FULL_TOOL_ROUNDS = 2
 
-/** Batch compaction epoch stride; advancing in fixed epochs preserves LLM KV-cache prefixes across consecutive rounds. */
-const COMPACT_STRIDE = 4
-
 /** Tool results older than FULL_TOOL_ROUNDS and longer than this are folded in the request projection. */
 const STALE_TOOL_THRESHOLD = 600
 const STALE_TOOL_HEAD = 400
@@ -168,9 +165,9 @@ export function projectMessagesForLlm(
   for (let index = 0; index < messages.length; index++) {
     if (messages[index]?.role === 'assistant') assistantIndices.push(index)
   }
-  const staleCount = Math.max(0, assistantIndices.length - FULL_TOOL_ROUNDS)
-  const compactCount = Math.floor(staleCount / COMPACT_STRIDE) * COMPACT_STRIDE
-  const keepFullFrom = compactCount > 0 ? (assistantIndices[compactCount] ?? 0) : 0
+  const keepFullFrom = assistantIndices.length > FULL_TOOL_ROUNDS
+    ? (assistantIndices[assistantIndices.length - FULL_TOOL_ROUNDS] ?? 0)
+    : 0
   const dropImages = round >= 3
 
   return messages.map((message, index) => {
