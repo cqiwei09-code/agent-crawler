@@ -7,13 +7,21 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { AgentService } from '../src/core/agent/index.ts'
-import { AgentLoop } from '../src/core/agent-loop/index.ts'
-import { LlmService, ToolCallId } from '../src/core/llm/index.ts'
+import { AgentLoop, projectMessagesForLlm } from '../src/core/agent-loop/index.ts'
+import {
+  LlmService,
+  ToolCallId,
+  createAssistantMessage,
+  createToolResultMessage,
+  createUserMessage,
+} from '../src/core/llm/index.ts'
 import type { LlmRequest } from '../src/core/llm/runtime.ts'
 import { SessionStore } from '../src/core/session/index.ts'
 import { SystemPrompt } from '../src/core/system-prompt/index.ts'
 import { ToolRegistry } from '../src/core/tools/registry.ts'
+import { AttachmentId } from '../src/plugins/attachment/index.ts'
 import { LocalAttachmentStore } from '../src/plugins/attachment/store.ts'
+import { focusContent } from '../src/plugins/web-fetch/tool.ts'
 import * as readImageTool from '../src/tools/read-image.ts'
 import { adaptBenchPreset, inferBenchModel, runBench, type TraceLine } from '../src/app/bench.ts'
 import { preparePrompt } from '../src/app/bench-attachments.ts'
@@ -84,16 +92,16 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   assert.deepEqual(fetchSvcInZero?.config, { provider: 'http', fallbacks: [] })
 
   const fullKey = adaptBenchPreset(raw, {
+    DEEPSEEK_API_KEY: 'ds-test',
     TAVILY_API_KEY: 'tvly-test',
     SERPER_API_KEY: 'serp-test',
-    FIRECRAWL_API_KEY: 'fc-test',
   })
   const searchInFull = fullKey.plugins.find((p) => p.name === 'tool-web-search')
   const fetchSvcInFull = fullKey.plugins.find((p) => p.name === 'web-fetch-service')
   assert.equal(searchInFull?.disabled, undefined)
   assert.deepEqual(fetchSvcInFull?.config, {
-    provider: 'tavily',
-    fallbacks: ['firecrawl', 'http', 'serper'],
+    provider: 'deepseek',
+    fallbacks: ['tavily', 'http'],
   })
 })
 
@@ -210,6 +218,7 @@ test('runBench writes valid trace.jsonl when multiple tools finish out of order 
         if (turnCount === 1) {
           return {
             finishReason: { kind: 'tool-calls' },
+            usage: { inputTokens: 120, outputTokens: 30, totalTokens: 150 },
             content: [
               {
                 type: 'tool-call',
@@ -228,23 +237,25 @@ test('runBench writes valid trace.jsonl when multiple tools finish out of order 
         }
         return {
           finishReason: { kind: 'stop' },
+          usage: { inputTokens: 200, outputTokens: 20, totalTokens: 220 },
           content: [{ type: 'text', text: 'final answer 42' }],
         }
       },
     })
 
+    const historyFile = join(workdir, 'history.jsonl')
     const code = await runBench(
       ctx.agent,
       { baseURL: 'http://mock', key: 'k', prompt: 'test parallel tools' },
       workdir,
       ctx.attachments,
+      historyFile,
     )
     assert.equal(code, 0)
 
     const rawTrace = await readFile(join(workdir, 'trace.jsonl'), 'utf8')
     const lines = rawTrace.trim().split('\n').map((line) => JSON.parse(line) as TraceLine)
 
-    // seq must be contiguous 0..N-1, and every tool record must carry a string result!
     lines.forEach((record, index) => {
       assert.equal(record.seq, index)
       assert.ok(record.turn >= 1)
@@ -263,6 +274,13 @@ test('runBench writes valid trace.jsonl when multiple tools finish out of order 
     assert.equal(toolRecords.length, 2)
     assert.equal(toolRecords[0]?.result, 'result:first')
     assert.equal(toolRecords[1]?.result, 'result:second')
+
+    const history = JSON.parse((await readFile(historyFile, 'utf8')).trim()) as {
+      usage: { totalTokens: number }
+      toolCalls: number
+    }
+    assert.equal(history.usage.totalTokens, 370)
+    assert.equal(history.toolCalls, 2)
   } finally {
     await ctx.fiber.dispose()
     await rm(workdir, { recursive: true, force: true })
@@ -319,5 +337,89 @@ test('AgentLoop synthesizes a final tool-free answer when synthesizeOnLimit is e
     assert.equal(seenToolChoices.at(-1), 'none')
   } finally {
     await ctx.fiber.dispose()
+  }
+})
+
+test('projectMessagesForLlm folds stale tool outputs and drops initial images from round 3 onward', () => {
+  const imageRef = {
+    attachmentId: AttachmentId(`sha256:${'a'.repeat(64)}`),
+    mediaType: 'image/png' as const,
+    bytes: 100,
+    width: 10,
+    height: 10,
+  }
+  const longText = 'X'.repeat(2_000)
+  const messages = [
+    createUserMessage({
+      content: [
+        { type: 'text', text: '看图找信息' },
+        { type: 'image', attachment: imageRef },
+      ],
+      source: { kind: 'user' },
+    }),
+    createAssistantMessage({
+      content: [{ type: 'tool-call', id: ToolCallId('c1'), name: 'web_fetch', arguments: '{}' }],
+      source: { provider: 'mock', model: 'm' },
+    }),
+    createToolResultMessage({ callId: ToolCallId('c1'), content: [{ type: 'text', text: longText }] }),
+    createAssistantMessage({
+      content: [{ type: 'tool-call', id: ToolCallId('c2'), name: 'web_fetch', arguments: '{}' }],
+      source: { provider: 'mock', model: 'm' },
+    }),
+    createToolResultMessage({ callId: ToolCallId('c2'), content: [{ type: 'text', text: longText }] }),
+    createAssistantMessage({
+      content: [{ type: 'tool-call', id: ToolCallId('c3'), name: 'web_fetch', arguments: '{}' }],
+      source: { provider: 'mock', model: 'm' },
+    }),
+    createToolResultMessage({ callId: ToolCallId('c3'), content: [{ type: 'text', text: longText }] }),
+  ]
+
+  // Round 2 still keeps the initial image.
+  const r2 = projectMessagesForLlm(messages, 2)
+  assert.equal(r2[0]?.content.some((b) => b.type === 'image'), true)
+
+  // Round 3 drops the initial image, folds round 1's long tool result, and keeps rounds 2 & 3 intact.
+  const r3 = projectMessagesForLlm(messages, 3)
+  assert.equal(r3[0]?.content.some((b) => b.type === 'image'), false)
+  const t1 = r3[2]?.content[0]
+  const t2 = r3[4]?.content[0]
+  const t3 = r3[6]?.content[0]
+  assert.ok(t1?.type === 'text' && t1.text.includes('历史工具输出已折叠') && t1.text.length < 700)
+  assert.ok(t2?.type === 'text' && t2.text.length === 2_000)
+  assert.ok(t3?.type === 'text' && t3.text.length === 2_000)
+})
+
+test('focusContent extracts relevant context windows around keywords', () => {
+  const page = [
+    'Navigation Menu Item 1',
+    'Navigation Menu Item 2',
+    ...Array.from({ length: 20 }, (_, i) => `Unrelated filler paragraph ${i}`),
+    'Section: Landing Details',
+    'The OSIRIS-REx capsule touched down at 8:52 a.m. MDT on Sept. 24, 2023.',
+    'Location: Utah Test and Training Range.',
+    ...Array.from({ length: 20 }, (_, i) => `Footer link ${i}`),
+  ].join('\n')
+
+  const focused = focusContent(page, 'MDT Utah')
+  assert.ok(focused.matches >= 2)
+  assert.match(focused.text, /8:52 a\.m\. MDT/)
+  assert.match(focused.text, /Utah Test and Training Range/)
+  assert.ok(focused.text.length < page.length)
+})
+
+test('LocalAttachmentStore honors custom normalization policy', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bench-norm-'))
+  const ctx = new Context()
+  try {
+    await ctx.plugin(LocalAttachmentStore, {
+      root,
+      normalization: { maxPixels: 1_280_000, maxDimension: 1_440, maxBytes: 1_048_576 },
+    })
+    assert.equal(ctx.attachments.normalization.maxPixels, 1_280_000)
+    assert.equal(ctx.attachments.normalization.maxDimension, 1_440)
+    assert.equal(ctx.attachments.normalization.maxBytes, 1_048_576)
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
   }
 })

@@ -12,12 +12,13 @@
  * call, as the bench spec requires.
  */
 
-import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { appendFile, mkdir, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { AgentService } from '../core/agent/index.ts'
 import { AgentLoop } from '../core/agent-loop/index.ts'
-import { LlmService } from '../core/llm/index.ts'
+import { LlmService, type TokenUsage } from '../core/llm/index.ts'
 import { PresetRegistry } from '../core/preset/index.ts'
 import type { PluginRef, PresetDefinition } from '../core/preset/index.ts'
 import { SessionStore } from '../core/session/index.ts'
@@ -30,14 +31,17 @@ import { preparePrompt, scrubSignedUrls } from './bench-attachments.ts'
 import { BENCH_PRESET_FILE, loadPresetFile } from './preset-loader.ts'
 import { resolvePresetPlugin } from './preset-resolver.ts'
 
-/** Soft deadline (140s) before the bench platform's 180s per-task hard kill. */
-const SOFT_DEADLINE_MS = 140_000
+/** Soft deadline (95s) leaving ample margin before the platform's 180s hard kill. */
+const SOFT_DEADLINE_MS = 95_000
 
 /** Maximum tool-call rounds per bench task before final synthesis. */
-const BENCH_MAX_ROUNDS = 40
+const BENCH_MAX_ROUNDS = 12
 
 /** Per-tool result preview cap in `trace.jsonl` (well below the 4 MiB trace limit). */
 const TRACE_RESULT_MAX_CHARS = 1_200
+
+/** Persistent diagnostic log under the repo's gitignored `.agent-crawler/` directory. */
+const BENCH_HISTORY_FILE = fileURLToPath(new URL('../../.agent-crawler/bench-history.jsonl', import.meta.url))
 
 /** One line of the trace file. */
 export interface TraceLine {
@@ -52,14 +56,25 @@ export interface TraceLine {
   result?: string
 }
 
+/** Accumulated token usage across all LLM calls of one bench task. */
+interface UsageTotals {
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  cacheReadTokens: number
+  reasoningTokens: number
+}
+
 /** Arguments accepted by the agent run: progress hooks plus attached images. */
 interface BenchRunOptions {
   images?: readonly import('../core/llm/index.ts').ImageAttachmentRef[]
   maxRounds?: number
   deadlineMs?: number
   synthesizeOnLimit?: boolean
+  compactHistory?: boolean
   onToolCall?: (name: string, argumentsJson: string, callId: string) => void
   onToolResult?: (name: string, result: string, callId: string) => void
+  onUsage?: (usage: TokenUsage) => void
 }
 
 /** Slice text without leaving an unpaired UTF-16 high surrogate at the boundary. */
@@ -124,9 +139,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /**
  * Enable only the search/fetch backends whose API keys exist in `env`.
  *
- * This lets `bench.yml` use the full Tavily + Serper + Firecrawl + DeepSeek
- * stack when repo `.env` credentials are present, while degrading cleanly to
- * direct HTTP in zero-key environments without failing on missing-key checks.
+ * This lets `bench.yml` use the full Tavily + Serper + DeepSeek stack when
+ * repo `.env` credentials are present, while degrading cleanly to direct HTTP
+ * in zero-key environments without failing on missing-key checks.
  */
 export function adaptBenchPreset(
   preset: PresetDefinition,
@@ -214,6 +229,8 @@ function guardStdPipes(): void {
  * @param agent - the agent service, already routed to the bench model.
  * @param options - model URL, key, and the task prompt.
  * @param workdir - directory the runner started us in; outputs and trace go here.
+ * @param attachments - attachment store for prompt images.
+ * @param historyFile - optional persistent JSONL path for per-task profiling.
  * @returns the process exit code (0 on success).
  */
 export async function runBench(
@@ -221,6 +238,7 @@ export async function runBench(
   options: BenchOptions,
   workdir: string,
   attachments: AttachmentStore,
+  historyFile?: string,
 ): Promise<number> {
   guardStdPipes()
   const started = Date.now()
@@ -246,7 +264,15 @@ export async function runBench(
   let answer: string
   let toolCalls = 0
   let rounds = 1
+  const toolsUsed: string[] = []
   const pendingTools = new Map<string, TraceLine>()
+  const usageTotals: UsageTotals = {
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    cacheReadTokens: 0,
+    reasoningTokens: 0,
+  }
 
   try {
     answer = await agent.run(prepared.prompt, {
@@ -254,12 +280,21 @@ export async function runBench(
       maxRounds: BENCH_MAX_ROUNDS,
       deadlineMs: started + SOFT_DEADLINE_MS,
       synthesizeOnLimit: true,
+      compactHistory: true,
+      onUsage: (usage) => {
+        usageTotals.inputTokens += usage.inputTokens
+        usageTotals.outputTokens += usage.outputTokens
+        usageTotals.totalTokens += usage.totalTokens ?? (usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0))
+        usageTotals.cacheReadTokens += usage.cacheReadTokens ?? 0
+        usageTotals.reasoningTokens += usage.reasoningTokens ?? 0
+      },
       onToolCall: (name, args, callId) => {
         if (pendingTools.size === 0) {
           rounds++
           push({ turn, role: 'assistant', content: '' })
         }
         toolCalls++
+        toolsUsed.push(name)
         // Initialize `result: ''` immediately so every tool record stays
         // schema-valid (`result` is non-null) even under parallel calls or errors.
         const record = push({
@@ -296,15 +331,27 @@ export async function runBench(
   }
 
   const elapsedMs = Date.now() - started
-  await writeFile(join(workdir, 'timing.json'), JSON.stringify({
-    prompt: prepared.prompt.slice(0, 120),
+  const summary = {
+    time: new Date().toISOString(),
+    prompt: prepared.prompt.slice(0, 200),
     elapsedMs,
-    toolCalls,
     rounds,
+    toolCalls,
+    toolsUsed,
+    usage: usageTotals,
     images: prepared.images.length,
     files: prepared.files.length,
-    answer: answer.slice(0, 200),
-  }) + '\n', 'utf8')
+    answer: answer.slice(0, 400),
+  }
+  await writeFile(join(workdir, 'timing.json'), JSON.stringify(summary) + '\n', 'utf8')
+  if (historyFile !== undefined) {
+    try {
+      await mkdir(dirname(historyFile), { recursive: true })
+      await appendFile(historyFile, JSON.stringify(summary) + '\n', 'utf8')
+    } catch {
+      // Diagnostic logging must never fail a bench submission.
+    }
+  }
 
   const tracePath = join(workdir, 'trace.jsonl')
   await writeFile(tracePath, trace.map((line) => JSON.stringify(line)).join('\n') + '\n', 'utf8')
@@ -315,7 +362,9 @@ export async function runBench(
     trace: tracePath,
   }
   process.stdout.write(`\n<hb_result>${JSON.stringify(result)}</hb_result>\n`)
-  process.stderr.write(`bench task finished in ${Date.now() - started}ms\n`)
+  process.stderr.write(
+    `bench task finished in ${elapsedMs}ms (rounds=${rounds}, tools=${toolCalls}, tokens=${usageTotals.totalTokens})\n`,
+  )
   return 0
 }
 
@@ -348,7 +397,7 @@ export async function runBenchMain(bench: BenchOptions): Promise<number> {
     const preset = adaptBenchPreset(rawPreset)
     await ctx.presets.mount(preset, resolvePresetPlugin)
 
-    return await runBench(ctx.agent, bench, process.cwd(), ctx.attachments)
+    return await runBench(ctx.agent, bench, process.cwd(), ctx.attachments, BENCH_HISTORY_FILE)
   } finally {
     await ctx.fiber.dispose()
   }

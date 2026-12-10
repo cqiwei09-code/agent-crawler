@@ -1,9 +1,13 @@
 # Harness Bench composition.
 #
-# Uses the full search + fetch + multimodal stack when provider keys are
-# present in the environment or repo `.env`. `adaptBenchPreset` in `bench.ts`
-# automatically skips any backend whose API key is unset, so zero-key test
-# runs still fall back cleanly to direct HTTP fetching.
+# Balances speed, token efficiency and accuracy:
+# - Images are normalized to a 1.28M-pixel / 1440px long-edge budget to keep
+#   index cards crisp while roughly halving vision token cost.
+# - Search uses `cascade` (tavily -> serper -> deepseek) so high-quality leads
+#   return immediately without waiting for the slowest backend.
+# - Fetch uses a fast 3-tier chain (deepseek -> tavily -> http) instead of a
+#   5-backend sequential chain. `adaptBenchPreset` skips any backend whose key
+#   is unset so zero-key test runs still fall back cleanly to `http`.
 
 id: bench
 
@@ -12,13 +16,17 @@ plugins:
     name: attachment-local
     config:
       root: .agent-crawler/attachments
+      normalization:
+        maxPixels: 1280000
+        maxDimension: 1440
+        maxBytes: 1048576
 
   - id: web-search-service
     name: web-search-service
     config:
       provider: tavily
       fallback: serper
-      strategy: parallel
+      strategy: cascade
 
   - id: web-search-tavily
     name: web-search-tavily
@@ -41,24 +49,10 @@ plugins:
   - id: web-fetch-service
     name: web-fetch-service
     config:
-      provider: tavily
+      provider: deepseek
       fallbacks:
-        - firecrawl
-        - deepseek
+        - tavily
         - http
-        - serper
-
-  - id: web-fetch-tavily
-    name: web-fetch-tavily
-    config:
-      apiKeyEnv: TAVILY_API_KEY
-      baseURLEnv: TAVILY_BASE_URL
-
-  - id: web-fetch-firecrawl
-    name: web-fetch-firecrawl
-    config:
-      apiKeyEnv: FIRECRAWL_API_KEY
-      baseURLEnv: FIRECRAWL_BASE_URL
 
   - id: web-fetch-deepseek
     name: web-fetch-deepseek
@@ -66,11 +60,11 @@ plugins:
       apiKeyEnv: DEEPSEEK_API_KEY
       baseURLEnv: DEEPSEEK_BASE_URL
 
-  - id: web-fetch-serper
-    name: web-fetch-serper
+  - id: web-fetch-tavily
+    name: web-fetch-tavily
     config:
-      apiKeyEnv: SERPER_API_KEY
-      baseURLEnv: SERPER_SCRAPE_BASE_URL
+      apiKeyEnv: TAVILY_API_KEY
+      baseURLEnv: TAVILY_BASE_URL
 
   - id: web-fetch-http
     name: web-fetch-http

@@ -24,6 +24,7 @@
 - [Serper 后端](docs/serper.md)：Serper Search 与 Scrape 的请求、响应映射和
   可选启用方式。
 - [Harness Bench 接入](docs/bench.md)：评测平台的调用协议、输出格式、
+- [Token 与耗时优化](docs/token-optimization.md)：上下文滑动折叠、多模态降采样与去重、快速抓取链和单题诊断日志设计。
   轨迹规范和已知问题。
 - [模型协议适配](docs/protocols.md)：Chat Completions、Responses API 和 Gemini
   的字段对照与适配器结构。

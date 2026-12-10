@@ -9,8 +9,8 @@ export const inject = ['tools', 'webFetch']
 
 const MIN_MAX_CHARS = 500
 const MAX_MAX_CHARS = 20_000
-const SINGLE_DEFAULT_MAX_CHARS = 6000
-const BATCH_DEFAULT_MAX_CHARS = 4000
+const SINGLE_DEFAULT_MAX_CHARS = 3500
+const BATCH_DEFAULT_MAX_CHARS = 2000
 const MAX_BATCH_URLS = 10
 
 /** Pages fetched at once by `web_fetch_many`. */
@@ -107,6 +107,60 @@ function safeSlice(text: string, end: number): string {
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end)
 }
 
+/** Strip inline base64 image payloads and redundant blank lines that waste tokens. */
+function cleanContent(content: string): string {
+  return content
+    .replace(/!\[[^\]]*\]\(data:image\/[^)\s]+\)/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/**
+ * Extract focused snippets around lines matching any keyword in `focus`.
+ *
+ * Keeps a short intro (up to 500 chars) plus surrounding context windows
+ * (2 lines before through 3 lines after each hit) so long pages return only
+ * the relevant evidence instead of menus and footers.
+ */
+export function focusContent(content: string, focus: string): { text: string; matches: number } {
+  const terms = focus
+    .toLowerCase()
+    .split(/[\s,|/]+/)
+    .map((term) => term.trim())
+    .filter((term) => term.length > 0)
+  if (terms.length === 0) return { text: content, matches: 0 }
+
+  const lines = content.split('\n')
+  const picked = new Set<number>()
+  let matches = 0
+
+  for (let index = 0; index < lines.length; index++) {
+    const lower = (lines[index] ?? '').toLowerCase()
+    if (!terms.some((term) => lower.includes(term))) continue
+    matches++
+    const from = Math.max(0, index - 2)
+    const to = Math.min(lines.length - 1, index + 3)
+    for (let cursor = from; cursor <= to; cursor++) picked.add(cursor)
+  }
+
+  if (matches === 0) return { text: content, matches: 0 }
+
+  const intro = safeSlice(content, 500)
+  const ordered = [...picked].sort((a, b) => a - b)
+  const windows: string[] = []
+  let prev = -2
+  for (const idx of ordered) {
+    if (idx > prev + 1 && windows.length > 0) windows.push('...')
+    const line = lines[idx]?.trim() ?? ''
+    if (line.length > 0) windows.push(line)
+    prev = idx
+  }
+  return {
+    text: `${intro}\n\n[focused excerpts (${matches} hit(s) for "${focus}")]\n${windows.join('\n')}`,
+    matches,
+  }
+}
+
 /** Truncate page text and make the cut visible to the model. */
 function clip(content: string, maxChars: number): string {
   return content.length > maxChars
@@ -115,14 +169,21 @@ function clip(content: string, maxChars: number): string {
 }
 
 /** Format one fetch result for the model. */
-function formatFetchResult(result: FetchResult, requestedUrl: string, maxChars: number): string {
+function formatFetchResult(
+  result: FetchResult,
+  requestedUrl: string,
+  maxChars: number,
+  focus = '',
+): string {
   const header = [
     `URL: ${result.url || requestedUrl}`,
     `Title: ${result.title || '(untitled)'}`,
   ]
   if (result.pagination?.next !== undefined) header.push(`Next page: ${result.pagination.next}`)
   if (result.pagination?.last !== undefined) header.push(`Last page: ${result.pagination.last}`)
-  return `${header.join('\n')}\n\n${clip(result.content, maxChars)}`
+  const cleaned = cleanContent(result.content)
+  const body = focus !== '' ? focusContent(cleaned, focus).text : cleaned
+  return `${header.join('\n')}\n\n${clip(body, maxChars)}`
 }
 
 /**
@@ -156,7 +217,7 @@ export function apply(ctx: Context): void {
 
   ctx.effect(() => ctx.tools.register({
     name: 'web_fetch',
-    description: 'Fetch one web page and return its readable text, with the final URL, title, and any next/last pagination links. Use on pages found by web_search.',
+    description: 'Fetch one web page and return its readable text, with the final URL, title, and any next/last pagination links. Use focus on long pages to return only excerpts around key terms.',
     parameters: {
       type: 'object',
       properties: {
@@ -170,6 +231,10 @@ export function apply(ctx: Context): void {
           maximum: MAX_MAX_CHARS,
           description: `Maximum characters of text to return (default ${SINGLE_DEFAULT_MAX_CHARS}).`,
         },
+        focus: {
+          type: 'string',
+          description: 'Optional keywords/phrase to extract only matching excerpts plus surrounding lines on long pages.',
+        },
         provider,
       },
       required: ['url'],
@@ -180,6 +245,10 @@ export function apply(ctx: Context): void {
       const url = normalizeUrl(args.url)
       const explicitProvider = readProvider(ctx, args.provider)
       const maxChars = readMaxChars(args.max_chars, SINGLE_DEFAULT_MAX_CHARS)
+      if (args.focus !== undefined && typeof args.focus !== 'string') {
+        throw new Error('focus must be a string')
+      }
+      const focus = typeof args.focus === 'string' ? args.focus.trim() : ''
 
       const result = await ctx.webFetch.fetch({
         url: url.toString(),
@@ -187,13 +256,13 @@ export function apply(ctx: Context): void {
         ...(signal === undefined ? {} : { signal }),
       })
 
-      return formatFetchResult(result, url.toString(), maxChars)
+      return formatFetchResult(result, url.toString(), maxChars, focus)
     },
   }), 'tool:web_fetch')
 
   ctx.effect(() => ctx.tools.register({
     name: 'web_fetch_many',
-    description: 'Fetch up to 10 web pages in one call, sequentially. Use for paginated lists or several candidate pages. Optional filter returns only lines containing a phrase plus the preceding line, and reports match counts.',
+    description: 'Fetch up to 10 web pages in one call, concurrently. Use for paginated lists or several candidate pages. Optional filter returns only lines containing a phrase plus the preceding line, and reports match counts.',
     parameters: {
       type: 'object',
       properties: {
@@ -264,7 +333,7 @@ export function apply(ctx: Context): void {
           if (result.pagination?.next !== undefined) header.push(`Next page: ${result.pagination.next}`)
           if (result.pagination?.last !== undefined) header.push(`Last page: ${result.pagination.last}`)
 
-          let content = result.content
+          let content = cleanContent(result.content)
           let matches = 0
           if (filter !== '') {
             const filtered = filterLines(content, filter)

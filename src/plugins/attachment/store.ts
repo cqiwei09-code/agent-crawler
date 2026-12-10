@@ -12,6 +12,7 @@ import { AttachmentStore } from './seam.ts'
 import type {
   ImageAttachmentLimits,
   ImageAttachmentRef,
+  NormalizationPolicy,
   SaveImageAttachment,
   StoredImageAttachment,
 } from './index.ts'
@@ -20,8 +21,10 @@ import type {
 export interface Config {
   /** Root directory for stored objects. Defaults to `<cwd>/.agent-crawler/attachments`. */
   root?: string
-  /** Override individual limits. */
+  /** Override individual admission limits. */
   limits?: Partial<ImageAttachmentLimits>
+  /** Override image normalization targets (pixel budget, long edge, byte target). */
+  normalization?: Partial<NormalizationPolicy>
 }
 
 const ID_PATTERN = /^sha256:([a-f0-9]{64})$/
@@ -46,14 +49,22 @@ export class LocalAttachmentStore extends AttachmentStore {
   private readonly root: string
 
   constructor(ctx: Context, config: Config = {}) {
-    super(ctx, {
-      maxImageBytes: config.limits?.maxImageBytes ?? 50 * 1024 * 1024,
-      maxImagesPerMessage: config.limits?.maxImagesPerMessage ?? 20,
-      maxMessageImageBytes: config.limits?.maxMessageImageBytes ?? 200 * 1024 * 1024,
-      maxImagePixels: config.limits?.maxImagePixels ?? 64_000_000,
-      maxImageDimension: config.limits?.maxImageDimension ?? 65_535,
-      mediaTypes: config.limits?.mediaTypes ?? ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
-    })
+    super(
+      ctx,
+      {
+        maxImageBytes: config.limits?.maxImageBytes ?? 50 * 1024 * 1024,
+        maxImagesPerMessage: config.limits?.maxImagesPerMessage ?? 20,
+        maxMessageImageBytes: config.limits?.maxMessageImageBytes ?? 200 * 1024 * 1024,
+        maxImagePixels: config.limits?.maxImagePixels ?? 64_000_000,
+        maxImageDimension: config.limits?.maxImageDimension ?? 65_535,
+        mediaTypes: config.limits?.mediaTypes ?? ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+      },
+      {
+        maxPixels: config.normalization?.maxPixels ?? 2048 * 2048,
+        maxDimension: config.normalization?.maxDimension ?? 8192,
+        maxBytes: config.normalization?.maxBytes ?? 4 * 1024 * 1024,
+      },
+    )
     this.root = resolve(config.root ?? join(process.cwd(), '.agent-crawler', 'attachments'))
   }
 
@@ -92,14 +103,11 @@ export class LocalAttachmentStore extends AttachmentStore {
       throw error
     }
 
-    const digest = createHash('sha256').update(data).digest('hex')
-    if (digest !== ensureReference(ref) || data.byteLength !== ref.bytes) {
-      throw new AttachmentError('Attachment bytes do not match the reference.', 'ATTACHMENT_CORRUPTED')
+    const bytes = new Uint8Array(data)
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    if (bytes.byteLength !== ref.bytes || `sha256:${digest}` !== String(ref.attachmentId)) {
+      throw new AttachmentError('Stored attachment bytes do not match its reference.', 'ATTACHMENT_CORRUPTED')
     }
-    return { ref, data: new Uint8Array(data) }
+    return { ref, data: bytes }
   }
 }
-
-// Registered as a class plugin: the preset passes this class directly and
-// Cordis constructs it with (ctx, config); AttachmentStore's constructor
-// provides `ctx.attachments` on the owning fiber.

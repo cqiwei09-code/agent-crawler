@@ -16,7 +16,10 @@ function asObject(args: unknown): Record<string, unknown> {
 }
 
 /** Per-result summary cap; full page text comes from web_fetch. */
-const SUMMARY_LIMIT = 500
+const SUMMARY_LIMIT = 260
+
+/** Default number of search leads returned per call. */
+const DEFAULT_COUNT = 6
 
 /** Slice text without leaving half of a UTF-16 surrogate pair. */
 function safeSlice(text: string, end: number): string {
@@ -117,8 +120,8 @@ export function apply(ctx: Context): void {
           type: 'integer',
           minimum: 1,
           maximum: 50,
-          default: 10,
-          description: 'Number of results to return (default 10).',
+          default: DEFAULT_COUNT,
+          description: `Number of results to return (default ${DEFAULT_COUNT}).`,
         },
         provider,
         category: {
@@ -141,7 +144,7 @@ export function apply(ctx: Context): void {
       if (query.length === 0) throw new Error('query is required')
       if (query.length > 128) throw new Error('query must contain at most 128 characters')
 
-      const requested = args.count === undefined ? 10 : args.count
+      const requested = args.count === undefined ? DEFAULT_COUNT : args.count
       if (typeof requested !== 'number' || !Number.isInteger(requested) || requested < 1 || requested > 50) {
         throw new Error('count must be an integer between 1 and 50')
       }

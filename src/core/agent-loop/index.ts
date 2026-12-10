@@ -14,6 +14,8 @@ import type {
   AssistantMessage,
   ContentBlock,
   ImageAttachmentRef,
+  Message,
+  TokenUsage,
   ToolCallBlock,
   ToolSchema,
 } from '../llm/index.ts'
@@ -40,12 +42,16 @@ export interface RunOptions {
   signal?: AbortSignal
   onToolCall?: (name: string, argumentsJson: string, callId: string) => void
   onToolResult?: (name: string, result: string, callId: string) => void
+  /** Called after each LLM completion that reports token usage. */
+  onUsage?: (usage: TokenUsage) => void
   /** Override the per-turn round cap; the loop default applies when omitted. */
   maxRounds?: number
   /** Soft Unix-ms deadline after which no further tool rounds are started. */
   deadlineMs?: number
   /** When true, request one final tool-free synthesis answer upon hitting maxRounds or deadlineMs. */
   synthesizeOnLimit?: boolean
+  /** When true, fold stale tool outputs (>2 rounds old) and drop initial images from round 3+ in the LLM request view. */
+  compactHistory?: boolean
 }
 
 /** Selected provider/model route for a session. */
@@ -65,6 +71,14 @@ export interface AgentConversation {
 /** Maximum assistant turns before the loop gives up. */
 const MAX_ROUNDS = 24
 
+/** Number of recent assistant/tool rounds whose full tool results remain uncompressed. */
+const FULL_TOOL_ROUNDS = 2
+
+/** Tool results older than FULL_TOOL_ROUNDS and longer than this are folded in the request projection. */
+const STALE_TOOL_THRESHOLD = 600
+const STALE_TOOL_HEAD = 400
+const STALE_TOOL_TAIL = 150
+
 /** Visible text of one assistant message. */
 function textOf(content: readonly ContentBlock[]): string {
   return content
@@ -76,6 +90,91 @@ function textOf(content: readonly ContentBlock[]): string {
 /** Keep only the tool calls the model requested. */
 function toolCallsOf(message: AssistantMessage): ToolCallBlock[] {
   return message.content.filter((block): block is ToolCallBlock => block.type === 'tool-call')
+}
+
+/** Slice text without splitting a UTF-16 surrogate pair at `end`. */
+function safeSliceStart(text: string, end: number): string {
+  if (end <= 0) return ''
+  if (end >= text.length) return text
+  const last = text.charCodeAt(end - 1)
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end)
+}
+
+/** Slice the last `count` chars without splitting a UTF-16 surrogate pair at the start. */
+function safeSliceTail(text: string, count: number): string {
+  if (count <= 0) return ''
+  if (count >= text.length) return text
+  const start = text.length - count
+  const first = text.charCodeAt(start)
+  return text.slice(first >= 0xdc00 && first <= 0xdfff ? start + 1 : start)
+}
+
+/**
+ * Project derived session messages into a compact request view for the LLM.
+ *
+ * The immutable Session log is never mutated. Instead:
+ * 1. Tool results from older than the latest 2 assistant rounds are folded
+ *    down to head + tail when longer than 600 chars, preventing O(N^2) growth.
+ * 2. User image blocks are sent in full on rounds 1–2 and omitted from round
+ *    3 onward so the same base64 image is not re-billed on every later turn.
+ */
+export function projectMessagesForLlm(
+  messages: readonly Message[],
+  round: number,
+): Message[] {
+  const assistantIndices: number[] = []
+  for (let index = 0; index < messages.length; index++) {
+    if (messages[index]?.role === 'assistant') assistantIndices.push(index)
+  }
+  const keepFullFrom = assistantIndices.length > FULL_TOOL_ROUNDS
+    ? (assistantIndices[assistantIndices.length - FULL_TOOL_ROUNDS] ?? 0)
+    : 0
+  const dropImages = round >= 3
+
+  return messages.map((message, index) => {
+    if (dropImages && message.role === 'user' && message.content.some((block) => block.type === 'image')) {
+      const kept = message.content.filter((block) => block.type !== 'image')
+      return {
+        ...message,
+        content: [
+          ...kept,
+          { type: 'text', text: '\n[前序轮次已查看附带图片]' },
+        ],
+      }
+    }
+
+    if (message.role === 'tool' && index < keepFullFrom) {
+      let changed = false
+      const compacted: ContentBlock[] = []
+      for (const block of message.content) {
+        if (block.type === 'image') {
+          if (dropImages) {
+            changed = true
+            continue
+          }
+          compacted.push(block)
+          continue
+        }
+        if (block.type === 'text' && block.text.length > STALE_TOOL_THRESHOLD) {
+          changed = true
+          const omitted = block.text.length - STALE_TOOL_HEAD - STALE_TOOL_TAIL
+          compacted.push({
+            type: 'text',
+            text: `${safeSliceStart(block.text, STALE_TOOL_HEAD)}\n...[历史工具输出已折叠 ${omitted} 字符]...\n${safeSliceTail(block.text, STALE_TOOL_TAIL)}`,
+          })
+          continue
+        }
+        compacted.push(block)
+      }
+      if (!changed) return message
+      return {
+        ...message,
+        content: compacted.length > 0 ? compacted : [{ type: 'text', text: '[历史工具输出已折叠]' }],
+      }
+    }
+
+    return message
+  })
 }
 
 /**
@@ -176,13 +275,19 @@ export class AgentLoop extends Service {
         break
       }
 
+      const derived = session.deriveMessages()
+      const messages = options.compactHistory === true
+        ? projectMessagesForLlm(derived, round)
+        : derived
+
       const result = await this.ctx.llm.complete({
         provider: route.provider,
         model: route.model,
-        messages: session.deriveMessages(),
+        messages,
         ...(tools.length === 0 ? {} : { tools }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       })
+      if (result.usage !== undefined) options.onUsage?.(result.usage)
 
       session.append('assistant/message', {
         turn,
@@ -251,13 +356,18 @@ export class AgentLoop extends Service {
         }],
         source: { kind: 'user' },
       }), { surfaceOp: 'append' })
+      const derived = session.deriveMessages()
+      const messages = options.compactHistory === true
+        ? projectMessagesForLlm(derived, maxRounds + 1)
+        : derived
       const synthesis = await this.ctx.llm.complete({
         provider: route.provider,
         model: route.model,
-        messages: session.deriveMessages(),
+        messages,
         ...(tools.length === 0 ? {} : { tools, toolChoice: 'none' as const }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       })
+      if (synthesis.usage !== undefined) options.onUsage?.(synthesis.usage)
       session.append('assistant/message', {
         turn,
         step: maxRounds + 1,
