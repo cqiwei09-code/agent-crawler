@@ -26,10 +26,20 @@ function decodeEntities(text: string): string {
     .replace(/&([a-z]+);/gi, (match, entity: string) => named[entity.toLowerCase()] ?? match)
 }
 
+/** Extract publication date from common meta tags or JSON-LD when present. */
+function extractPublishedDate(html: string): string | undefined {
+  const meta = /<meta\b[^>]*(?:property|name)=["'](?:article:published_time|pubdate|publishdate|date|dc\.date(?:\.issued)?)["'][^>]*content=["']([^"']+)["']/i.exec(html)
+    ?? /<meta\b[^>]*content=["']([^"']+)["'][^>]*(?:property|name)=["'](?:article:published_time|pubdate|publishdate|date|dc\.date(?:\.issued)?)["']/i.exec(html)
+  if (meta?.[1]) return compact(decodeEntities(meta[1]))
+  const jsonLd = /"datePublished"\s*:\s*"([^"]+)"/i.exec(html)
+  return jsonLd?.[1] ? compact(jsonLd[1]) : undefined
+}
+
 /** Convert HTML to a title plus collapsed plain text. */
 function htmlToText(html: string): { title: string; text: string } {
   const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
   const title = compact(decodeEntities(titleMatch?.[1] ?? ''))
+  const published = extractPublishedDate(html)
 
   const withoutNoise = html
     .replace(/<!--[\s\S]*?-->/g, ' ')
@@ -46,7 +56,10 @@ function htmlToText(html: string): { title: string; text: string } {
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 
-  return { title, text }
+  const withMeta = published !== undefined && !text.includes(published)
+    ? `Published: ${published}\n\n${text}`
+    : text
+  return { title, text: withMeta }
 }
 
 /** Collapse whitespace in a string. */
@@ -199,7 +212,7 @@ export class HttpFetchBackend implements FetchBackend {
   async fetch(request: FetchRequest): Promise<FetchResult> {
     const url = parseFetchUrl(request.url)
 
-    const timeout = AbortSignal.timeout(20_000)
+    const timeout = AbortSignal.timeout(12_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response

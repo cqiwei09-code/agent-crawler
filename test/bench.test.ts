@@ -21,7 +21,9 @@ import { SystemPrompt } from '../src/core/system-prompt/index.ts'
 import { ToolRegistry } from '../src/core/tools/registry.ts'
 import { AttachmentId } from '../src/plugins/attachment/index.ts'
 import { LocalAttachmentStore } from '../src/plugins/attachment/store.ts'
+import { FallbackFetchBackend } from '../src/plugins/web-fetch/fallback.ts'
 import { focusContent } from '../src/plugins/web-fetch/tool.ts'
+import { WebSearchService } from '../src/plugins/websearch/service.ts'
 import * as readImageTool from '../src/tools/read-image.ts'
 import { adaptBenchPreset, inferBenchModel, runBench, type TraceLine } from '../src/app/bench.ts'
 import { preparePrompt } from '../src/app/bench-attachments.ts'
@@ -421,5 +423,139 @@ test('LocalAttachmentStore honors custom normalization policy', async () => {
   } finally {
     await ctx.fiber.dispose()
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('FallbackFetchBackend stops immediately on a valid compact JSON payload', async () => {
+  let secondCalled = false
+  const fallback = new FallbackFetchBackend([
+    {
+      name: 'first',
+      async fetch() {
+        return { url: 'https://api.example/user', title: '', content: '{"answer_count":21477,"name":"demo"}' }
+      },
+    },
+    {
+      name: 'second',
+      async fetch() {
+        secondCalled = true
+        return { url: 'https://api.example/user', title: '', content: 'X'.repeat(1_000) }
+      },
+    },
+  ])
+
+  const result = await fallback.fetch({ url: 'https://api.example/user' })
+  assert.equal(secondCalled, false)
+  assert.match(result.content, /21477/)
+})
+
+test('WebSearchService routes Chinese queries to deepseek first while keeping configured order for English', async () => {
+  const ctx = new Context()
+  const order: string[] = []
+  try {
+    await ctx.plugin(WebSearchService, { provider: 'tavily', fallback: 'deepseek', strategy: 'cascade' })
+    const makeResults = (provider: string) => Array.from({ length: 6 }, (_, i) => ({
+      title: `${provider} result ${i}`,
+      url: `https://site${i}.example/p`,
+      snippet: 'A'.repeat(200),
+      summary: 'A'.repeat(200),
+    }))
+    ctx.webSearch.register({
+      name: 'tavily',
+      async search() {
+        order.push('tavily')
+        return makeResults('tavily')
+      },
+    })
+    ctx.webSearch.register({
+      name: 'deepseek',
+      async search() {
+        order.push('deepseek')
+        return makeResults('deepseek')
+      },
+    })
+
+    await ctx.webSearch.search({ query: 'OSIRIS-REx landing time' })
+    assert.equal(order[0], 'tavily')
+
+    order.length = 0
+    await ctx.webSearch.search({ query: '知乎 赵泠 回答数' })
+    assert.equal(order[0], 'deepseek')
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('AgentLoop deduplicates identical read-only tool calls and trips circuit breaker on blocked hosts', async () => {
+  const ctx = new Context()
+  let searchExecutions = 0
+  let fetchExecutions = 0
+  try {
+    await ctx.plugin(LlmService)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(AgentLoop)
+    await ctx.plugin(AgentService, { provider: 'mock', model: 'mock-v1' })
+
+    ctx.tools.register({
+      name: 'web_search',
+      description: 'search',
+      parameters: { type: 'object', properties: { query: { type: 'string' } } },
+      async execute() {
+        searchExecutions++
+        return 'search hit'
+      },
+    })
+    ctx.tools.register({
+      name: 'web_fetch',
+      description: 'fetch',
+      parameters: { type: 'object', properties: { url: { type: 'string' } } },
+      async execute() {
+        fetchExecutions++
+        throw new Error('HTTP 403 Forbidden (anti-bot)')
+      },
+    })
+
+    let round = 0
+    ctx.llm.registerAdapter({
+      provider: 'mock',
+      async complete() {
+        round++
+        if (round === 1) {
+          return {
+            finishReason: { kind: 'tool-calls' },
+            content: [{ type: 'tool-call', id: ToolCallId('s1'), name: 'web_search', arguments: '{"query":"same"}' }],
+          }
+        }
+        if (round === 2) {
+          return {
+            finishReason: { kind: 'tool-calls' },
+            content: [
+              { type: 'tool-call', id: ToolCallId('s2'), name: 'web_search', arguments: '{"query":"same"}' },
+              { type: 'tool-call', id: ToolCallId('f1'), name: 'web_fetch', arguments: '{"url":"https://blocked.example/1"}' },
+              { type: 'tool-call', id: ToolCallId('f2'), name: 'web_fetch', arguments: '{"url":"https://blocked.example/2"}' },
+            ],
+          }
+        }
+        if (round === 3) {
+          return {
+            finishReason: { kind: 'tool-calls' },
+            content: [{ type: 'tool-call', id: ToolCallId('f3'), name: 'web_fetch', arguments: '{"url":"https://blocked.example/3"}' }],
+          }
+        }
+        return {
+          finishReason: { kind: 'stop' },
+          content: [{ type: 'text', text: 'done' }],
+        }
+      },
+    })
+
+    const answer = await ctx.agent.run('test guards')
+    assert.equal(answer, 'done')
+    assert.equal(searchExecutions, 1)
+    assert.equal(fetchExecutions, 2)
+  } finally {
+    await ctx.fiber.dispose()
   }
 })

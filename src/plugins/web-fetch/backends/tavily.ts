@@ -64,7 +64,7 @@ export class TavilyFetchBackend implements FetchBackend {
     const target = parseFetchUrl(request.url)
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/extract`
-    const timeout = AbortSignal.timeout(30_000)
+    const timeout = AbortSignal.timeout(15_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response

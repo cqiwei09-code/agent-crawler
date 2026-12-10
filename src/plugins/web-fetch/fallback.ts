@@ -1,8 +1,22 @@
 import { isRetryableFetchError } from './types.ts'
 import type { FetchBackend, FetchRequest, FetchResult } from './types.ts'
 
-/** Content shorter than this is treated as incomplete, so the chain continues. */
+/** Plain-text content shorter than this is treated as potentially incomplete, so the chain continues. */
 const MIN_COMPLETE_CHARS = 800
+
+/** Whether `content` is a complete JSON payload (for example an official API response). */
+function isValidJsonPayload(content: string): boolean {
+  if (content.length < 20) return false
+  const first = content[0]
+  const last = content[content.length - 1]
+  if (!((first === '{' && last === '}') || (first === '[' && last === ']'))) return false
+  try {
+    JSON.parse(content)
+    return true
+  } catch {
+    return false
+  }
+}
 
 /**
  * Try backends in order; a retryable failure or a too-short page moves to the
@@ -13,8 +27,8 @@ const MIN_COMPLETE_CHARS = 800
  *
  * A successful but short result is kept as a fallback and the chain keeps
  * going, so a backend that returns a navigation shell does not hide a longer
- * result from a later backend. The longest short result wins if none is
- * complete.
+ * result from a later backend. Valid JSON API responses stop immediately even
+ * when compact, and the longest short result wins if none is complete.
  */
 export class FallbackFetchBackend implements FetchBackend {
   readonly name = 'fallback'
@@ -32,7 +46,8 @@ export class FallbackFetchBackend implements FetchBackend {
       const isLast = index === this.backends.length - 1
       try {
         const result = await backend.fetch(request)
-        if (result.content.trim().length >= MIN_COMPLETE_CHARS) return result
+        const trimmed = result.content.trim()
+        if (trimmed.length >= MIN_COMPLETE_CHARS || isValidJsonPayload(trimmed)) return result
         // Keep the longest short result; a later backend may still be complete.
         if (shortest === undefined || result.content.length > shortest.content.length) {
           shortest = result

@@ -79,6 +79,15 @@ const STALE_TOOL_THRESHOLD = 600
 const STALE_TOOL_HEAD = 400
 const STALE_TOOL_TAIL = 150
 
+/** Read-only tools whose exact duplicate calls within one turn can be short-circuited. */
+const IDEMPOTENT_TOOLS = new Set(['web_search', 'web_fetch', 'web_fetch_many', 'read_file'])
+
+/** Error patterns indicating a host is blocking automated fetches (login wall / anti-bot / 403). */
+const BLOCKED_FETCH_PATTERN = /HTTP 40[13]\b|anti-bot|captcha|access denied|安全验证|登录/i
+
+/** Number of blocked fetches to the same host before tripping the per-turn circuit breaker. */
+const HOST_BLOCK_LIMIT = 2
+
 /** Visible text of one assistant message. */
 function textOf(content: readonly ContentBlock[]): string {
   return content
@@ -107,6 +116,36 @@ function safeSliceTail(text: string, count: number): string {
   const start = text.length - count
   const first = text.charCodeAt(start)
   return text.slice(first >= 0xdc00 && first <= 0xdfff ? start + 1 : start)
+}
+
+/** Canonicalize tool arguments JSON so identical calls with different key ordering deduplicate. */
+function callSignature(name: string, rawArgs: string): string {
+  try {
+    const parsed: unknown = JSON.parse(rawArgs)
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const sorted = Object.keys(parsed as Record<string, unknown>)
+        .sort()
+        .reduce<Record<string, unknown>>((acc, key) => {
+          acc[key] = (parsed as Record<string, unknown>)[key]
+          return acc
+        }, {})
+      return `${name}:${JSON.stringify(sorted)}`
+    }
+  } catch {
+    // Fall back to raw arguments string.
+  }
+  return `${name}:${rawArgs.trim()}`
+}
+
+/** Extract hostname from `web_fetch` arguments, if valid. */
+function fetchHostOf(rawArgs: string): string | undefined {
+  try {
+    const parsed = JSON.parse(rawArgs) as { url?: unknown }
+    if (typeof parsed.url !== 'string') return undefined
+    return new URL(parsed.url).hostname.toLowerCase()
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -268,6 +307,8 @@ export class AgentLoop extends Service {
       source: { kind: 'user' },
     }), { surfaceOp: 'append' })
 
+    const seenCalls = new Set<string>()
+    const blockedHosts = new Map<string, number>()
     const maxRounds = options.maxRounds ?? MAX_ROUNDS
     for (let round = 1; round <= maxRounds; round++) {
       options.signal?.throwIfAborted()
@@ -305,11 +346,36 @@ export class AgentLoop extends Service {
       // Logs are still appended in call order, so replay stays deterministic.
       const outcomes = await Promise.all(calls.map(async (call) => {
         options.onToolCall?.(call.name, call.arguments, call.id)
+        const signature = IDEMPOTENT_TOOLS.has(call.name)
+          ? callSignature(call.name, call.arguments)
+          : undefined
+        if (signature !== undefined && seenCalls.has(signature)) {
+          const preview = `[已在本轮执行过相同的 ${call.name} 调用，请直接参考已有结果或更换关键词/URL]`
+          return {
+            call,
+            content: [{ type: 'text' as const, text: preview }],
+            isError: false,
+            preview,
+          }
+        }
+
+        const host = call.name === 'web_fetch' ? fetchHostOf(call.arguments) : undefined
+        if (host !== undefined && (blockedHosts.get(host) ?? 0) >= HOST_BLOCK_LIMIT) {
+          const preview = `Tool error: host ${host} repeatedly blocked fetching (403/login/anti-bot); record it as an inaccessible source or use web_search with site:${host}`
+          return {
+            call,
+            content: [{ type: 'text' as const, text: preview }],
+            isError: true,
+            preview,
+          }
+        }
+
         let content: readonly ContentBlock[]
         let isError = false
         let preview = ''
         try {
           const output = await this.ctx.tools.execute(call.name, call.arguments, options.signal)
+          if (signature !== undefined) seenCalls.add(signature)
           if (typeof output === 'string') {
             content = [{ type: 'text', text: output }]
             preview = output
@@ -322,6 +388,9 @@ export class AgentLoop extends Service {
           isError = true
           preview = `Tool error: ${error instanceof Error ? error.message : String(error)}`
           content = [{ type: 'text', text: preview }]
+          if (host !== undefined && BLOCKED_FETCH_PATTERN.test(preview)) {
+            blockedHosts.set(host, (blockedHosts.get(host) ?? 0) + 1)
+          }
         }
         return { call, content, isError, preview }
       }))
@@ -352,7 +421,7 @@ export class AgentLoop extends Service {
       session.append('user/message', createUserMessage({
         content: [{
           type: 'text',
-          text: '已达到检索轮数或时间预算上限，请立即停止调用工具，直接基于已获取的证据给出准确、简短的最终答案。',
+          text: '已达到检索轮数或时间预算上限，请立即停止调用工具，直接基于已获取的证据给出准确、简短的最终答案；若关键信息未公开或证据不足，请如实说明。',
         }],
         source: { kind: 'user' },
       }), { surfaceOp: 'append' })

@@ -18,6 +18,7 @@ import {
   type SelectListTheme,
 } from '@mariozechner/pi-tui'
 import type { AgentService } from '../core/agent/index.ts'
+import type { TokenUsage } from '../core/llm/index.ts'
 import { admitEncodedImages, detectImage } from '../plugins/attachment/index.ts'
 import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '../plugins/attachment/index.ts'
 import type { WebSearchService } from '../plugins/websearch/service.ts'
@@ -226,10 +227,20 @@ class ToolCallRow implements Component {
   }
 }
 
+/** Format a token counter compactly (for example `12.4k`). */
+function formatTokens(count: number): string {
+  if (count < 1_000) return String(count)
+  return `${(count / 1_000).toFixed(1)}k`
+}
+
 /** Bottom status bar. */
 class StatusBar implements Component {
   private tool = 'tools ready'
   private readonly branch: string
+  private totalTokens = 0
+  private inputTokens = 0
+  private cacheReadTokens = 0
+  private rounds = 0
 
   constructor(
     private readonly provider: string,
@@ -243,15 +254,36 @@ class StatusBar implements Component {
     this.tool = tool
   }
 
+  recordUsage(usage: TokenUsage): void {
+    this.rounds++
+    const cached = usage.cacheReadTokens ?? 0
+    this.inputTokens += usage.inputTokens + cached
+    this.cacheReadTokens += cached
+    this.totalTokens += usage.totalTokens ?? (usage.inputTokens + usage.outputTokens + cached)
+  }
+
+  resetUsage(): void {
+    this.totalTokens = 0
+    this.inputTokens = 0
+    this.cacheReadTokens = 0
+    this.rounds = 0
+  }
+
   summary(): string {
-    return `${this.provider} / ${this.model}  ·  ${this.branch}  ·  ${this.tool}`
+    const tokens = this.totalTokens === 0 ? 'tokens —' : `tokens ${formatTokens(this.totalTokens)}`
+    return `${this.provider} / ${this.model}  ·  ${this.branch}  ·  ${tokens}  ·  ${this.tool}`
   }
 
   invalidate(): void {}
 
   render(width: number): string[] {
     const first = `${displayPath(this.cwd)}  ·  ${this.branch}  ·  ${this.tool}`
-    const second = `${this.provider} / ${this.model}  ·  ctx —  ·  tokens —  ·  cost —  ·  Ctrl+D exit`
+    const tokens = this.totalTokens === 0 ? '—' : formatTokens(this.totalTokens)
+    const cache = this.inputTokens === 0
+      ? '—'
+      : `${Math.round((this.cacheReadTokens / this.inputTokens) * 100)}%`
+    const rounds = this.rounds === 0 ? '—' : String(this.rounds)
+    const second = `${this.provider} / ${this.model}  ·  tokens ${tokens}  ·  cache ${cache}  ·  rounds ${rounds}  ·  Ctrl+D exit`
     return [dim(fit(first, width)), dim(fit(second, width))]
   }
 }
@@ -539,6 +571,7 @@ export async function runTui(
       case '/clear':
         transcript.clear()
         lastAnswer = ''
+        status.resetUsage()
         status.setTool('tools ready')
         tui.requestRender()
         return true
@@ -577,6 +610,10 @@ export async function runTui(
       const answer = await conversation.ask(question, {
         signal: controller.signal,
         images,
+        onUsage: (usage) => {
+          status.recordUsage(usage)
+          tui.requestRender()
+        },
         onToolCall: (name, args, callId) => {
           status.setTool(name)
           const row = new ToolCallRow(name, args)

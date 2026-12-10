@@ -49,3 +49,12 @@
 
 1. 补充单元测试（历史折叠、第 3 轮图片卸载、`web_fetch` `focus` 切片、`LocalAttachmentStore` 自定义 `normalization`、Token 统计），保证 `pnpm typecheck` 与 `pnpm test` 全部通过。
 2. 重新执行 `harness-bench run --data-id websearch-bench@v1 --rerun -- crawler`，查看 `.agent-crawler/bench-history.jsonl` 逐题核对耗时、Token 消耗及第 7 题表现，并针对第 7 题具体失分点做定向修复。
+
+## 4. 产品级持续演进（已落地）
+
+- **证据边界与前提核查**（`src/core/system-prompt/index.ts`）：严禁将来源未写明的细节脑补外推；对多源共创或前提不成立的问题先拆解各方出处并标注“公开资料未披露”。
+- **HTML 发布时间元数据保留**（`src/plugins/web-fetch/http.ts`）：自动提取 `article:published_time` / `datePublished`，补齐时间线核验依据。
+- **中英文搜索自适应路由**（`src/plugins/websearch/service.ts`）：含中文（CJK）查询优先走 `deepseek`（约 350ms，国内资讯与社区覆盖好），英文查询维持配置首选。
+- **快失败与短 JSON 早停**（`src/plugins/web-fetch/fallback.ts`、`backends/{deepseek,tavily}.ts`、`http.ts`）：收紧单后端超时（12～15s），合法紧凑 JSON 响应直接早停不再冗余回退。
+- **会话内去重与反爬域名熔断**（`src/core/agent-loop/index.ts`）：完全相同的只读工具调用 0ms 短路；同一域名连续 2 次触发 401/403/反爬校验后熔断并提示改用 `site:` 搜索。
+- **TUI 实时 Token 与缓存看板**（`src/app/tui.ts`）：底部状态栏接入 `onUsage` 实时展示 `tokens`、`cache` 命中率与 `rounds`。
