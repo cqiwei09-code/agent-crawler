@@ -17,9 +17,33 @@ export interface CliOptions {
   readonly topic: string | undefined
   readonly out: string | undefined
   readonly json: boolean
+  readonly from: string | undefined
+  readonly to: string | undefined
   readonly help: boolean
   /** Set when invoked in Harness Bench mode. */
   readonly bench: BenchOptions | undefined
+}
+
+const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
+
+/** Validate a `YYYY-MM-DD` calendar date string. */
+function parseIsoDate(value: string | undefined, flag: string): string | undefined {
+  if (value === undefined) return undefined
+  const trimmed = value.trim()
+  const match = DATE_PATTERN.exec(trimmed)
+  if (match === null) throw new Error(`${flag} must be in YYYY-MM-DD format, got "${value}"`)
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const parsed = new Date(Date.UTC(year, month - 1, day))
+  if (
+    parsed.getUTCFullYear() !== year
+    || parsed.getUTCMonth() + 1 !== month
+    || parsed.getUTCDate() !== day
+  ) {
+    throw new Error(`${flag} is not a valid calendar date: "${value}"`)
+  }
+  return trimmed
 }
 
 /**
@@ -35,6 +59,8 @@ export function parseCli(argv: readonly string[]): CliOptions {
       'no-tui': { type: 'boolean' },
       out: { type: 'string' },
       json: { type: 'boolean' },
+      from: { type: 'string' },
+      to: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
       baseurl: { type: 'string' },
       key: { type: 'string' },
@@ -47,6 +73,12 @@ export function parseCli(argv: readonly string[]): CliOptions {
   const noTui = values['no-tui'] === true
   if (tui && noTui) throw new Error('--tui and --no-tui cannot be used together')
 
+  const from = parseIsoDate(values.from, '--from')
+  const to = parseIsoDate(values.to, '--to')
+  if (from !== undefined && to !== undefined && from > to) {
+    throw new Error(`--from (${from}) must be on or before --to (${to})`)
+  }
+
   return {
     tui,
     noTui,
@@ -54,6 +86,8 @@ export function parseCli(argv: readonly string[]): CliOptions {
     topic: bench === undefined ? positionals.join(' ').trim() || undefined : undefined,
     out: values.out,
     json: values.json === true,
+    from,
+    to,
     help: values.help === true,
     bench,
   }
@@ -85,18 +119,21 @@ function parseBench(
 /** Print the supported CLI usage. */
 export function usage(): string {
   return `Usage:
-  crawler "topic"             run one non-interactive research task
-  crawler --tui               open the interactive terminal UI
-  crawler                     open TUI when stdin is a TTY
-  crawler --no-tui "topic"    force one-shot mode
-  crawler "topic" --out FILE  write the answer to FILE
+  crawler "topic"                    run one non-interactive research task
+  crawler "topic" --from YYYY-MM-DD  filter research range (defaults to last 12 months)
+  crawler "topic" --out FILE         write the Markdown report to FILE
+  crawler --tui                      open the interactive terminal UI
+  crawler                            open TUI when stdin is a TTY
+  crawler --no-tui "topic"           force one-shot mode
   crawler --baseurl U --key K prompt "..."   Harness Bench mode (one task)
 
 Options:
-  --tui       force interactive TUI
-  --no-tui    force one-shot mode
-  --out FILE  write the final answer to FILE
-  --json      print {"topic","answer"} JSON in one-shot mode
-  -h, --help  show this help
+  --tui              force interactive TUI
+  --no-tui           force one-shot mode
+  --from YYYY-MM-DD  start date of the research window
+  --to YYYY-MM-DD    end date of the research window
+  --out FILE         write the final report to FILE
+  --json             print structured JSON report in one-shot mode
+  -h, --help         show this help
 `
 }

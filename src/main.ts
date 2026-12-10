@@ -111,8 +111,8 @@ async function main(): Promise<void> {
     usageError('a topic cannot be combined with --tui')
     return
   }
-  if (options.topic === undefined && (options.out !== undefined || options.json)) {
-    usageError('--out/--json require a topic')
+  if (options.topic === undefined && (options.out !== undefined || options.json || options.from !== undefined || options.to !== undefined)) {
+    usageError('--out/--json/--from/--to require a topic')
     return
   }
   if (options.topic === undefined && options.noTui) {
@@ -185,6 +185,8 @@ async function main(): Promise<void> {
     if (options.topic !== undefined) {
       await runTopic(agent, options.topic, {
         ...(options.out === undefined ? {} : { out: options.out }),
+        ...(options.from === undefined ? {} : { from: options.from }),
+        ...(options.to === undefined ? {} : { to: options.to }),
         json: options.json,
       })
     } else {
