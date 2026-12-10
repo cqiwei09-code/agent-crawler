@@ -1,9 +1,17 @@
+import { Readability } from '@mozilla/readability'
 import type { Context } from '@deepseek-ai/cordis'
+import { parseHTML } from 'linkedom'
 import { FetchError, parseFetchUrl } from './types.ts'
 import type { FetchBackend, FetchRequest, FetchResult, PaginationLinks } from './types.ts'
 
-/** Hard cap on downloaded bytes. */
+/** Hard cap on downloaded HTML/text bytes. */
 const MAX_BYTES = 2 * 1024 * 1024
+
+/** Hard cap on downloaded PDF bytes before text extraction. */
+const MAX_PDF_BYTES = 10 * 1024 * 1024
+
+/** Maximum pages extracted from one PDF to bound latency and memory. */
+const MAX_PDF_PAGES = 30
 
 /** Decode a numeric HTML entity, falling back to the original text. */
 function fromCodePoint(code: number, fallback: string): string {
@@ -26,6 +34,21 @@ function decodeEntities(text: string): string {
     .replace(/&([a-z]+);/gi, (match, entity: string) => named[entity.toLowerCase()] ?? match)
 }
 
+/** Collapse whitespace in a string. */
+function compact(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
+}
+
+/** Normalize multi-line plain text by trimming line noise and collapsing blank lines. */
+function normalizeText(raw: string): string {
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 /** Extract publication date from common meta tags or JSON-LD when present. */
 function extractPublishedDate(html: string): string | undefined {
   const meta = /<meta\b[^>]*(?:property|name)=["'](?:article:published_time|pubdate|publishdate|date|dc\.date(?:\.issued)?)["'][^>]*content=["']([^"']+)["']/i.exec(html)
@@ -35,8 +58,8 @@ function extractPublishedDate(html: string): string | undefined {
   return jsonLd?.[1] ? compact(jsonLd[1]) : undefined
 }
 
-/** Convert HTML to a title plus collapsed plain text. */
-function htmlToText(html: string): { title: string; text: string } {
+/** Convert HTML to a title plus collapsed plain text (fallback for lists/short pages). */
+function htmlToText(html: string): { title: string; text: string; published: string | undefined } {
   const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
   const title = compact(decodeEntities(titleMatch?.[1] ?? ''))
   const published = extractPublishedDate(html)
@@ -50,21 +73,91 @@ function htmlToText(html: string): { title: string; text: string } {
     .replace(/<\/(p|div|section|article|li|ul|ol|h[1-6]|tr|pre|blockquote|table)>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
 
-  const text = decodeEntities(withBreaks)
-    .replace(/[ \t\f\v]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-
+  const text = normalizeText(decodeEntities(withBreaks))
   const withMeta = published !== undefined && !text.includes(published)
     ? `Published: ${published}\n\n${text}`
     : text
-  return { title, text: withMeta }
+  return { title, text: withMeta, published }
 }
 
-/** Collapse whitespace in a string. */
-function compact(value: string): string {
-  return value.replace(/\s+/g, ' ').trim()
+/**
+ * Extract readable article content from HTML via Mozilla Readability + linkedom.
+ *
+ * Strips navigation bars, sidebars, ads and footers on article pages while
+ * falling back to full plain-text extraction on short pages, non-article
+ * portals, or paginated directory lists where Readability would drop items.
+ */
+export function extractHtmlContent(
+  html: string,
+  hasPagination = false,
+): { title: string; text: string } {
+  const raw = htmlToText(html)
+  if (hasPagination || raw.text.length < 400) {
+    return { title: raw.title, text: raw.text }
+  }
+
+  try {
+    const { document } = parseHTML(html)
+    const article = new Readability(document).parse()
+    const body = article?.textContent ? normalizeText(article.textContent) : ''
+    if (body.length < 200) {
+      return { title: raw.title, text: raw.text }
+    }
+
+    const title = article?.title ? compact(article.title) : raw.title
+    const metaLines: string[] = []
+    if (article?.byline) {
+      const author = compact(article.byline)
+      if (author.length > 0 && !body.includes(author)) metaLines.push(`Author: ${author}`)
+    }
+    const published = raw.published
+    if (published !== undefined && !body.includes(published)) {
+      metaLines.push(`Published: ${published}`)
+    }
+    const text = metaLines.length > 0 ? `${metaLines.join('\n')}\n\n${body}` : body
+    return { title, text }
+  } catch {
+    return { title: raw.title, text: raw.text }
+  }
+}
+
+/** Extract readable text from a PDF buffer using `unpdf` (loaded lazily on PDF requests). */
+export async function extractPdfContent(
+  data: Uint8Array,
+): Promise<{ title: string; content: string }> {
+  const { extractText, getDocumentProxy, getMeta } = await import('unpdf')
+  const pdf = await getDocumentProxy(data)
+  try {
+    const totalPages = pdf.numPages
+    const pageLimit = Math.min(totalPages, MAX_PDF_PAGES)
+    const pages = Array.from({ length: pageLimit }, (_, index) => index + 1)
+
+    const [{ text }, meta] = await Promise.all([
+      extractText(pdf, { pages, mergePages: false }),
+      getMeta(pdf).catch(() => undefined),
+    ])
+
+    const rawTitle = (meta?.info as Record<string, unknown> | undefined)?.['Title']
+    const title = typeof rawTitle === 'string' ? compact(rawTitle) : ''
+
+    const sections = text
+      .map((pageText, index) => {
+        const cleaned = normalizeText(pageText)
+        return cleaned.length > 0 ? `[Page ${index + 1}]\n${cleaned}` : ''
+      })
+      .filter((section) => section.length > 0)
+
+    if (sections.length === 0) {
+      throw new FetchError('PDF contains no extractable text (likely scanned images)', undefined, false)
+    }
+
+    if (totalPages > pageLimit) {
+      sections.push(`[PDF truncated: showing first ${pageLimit} of ${totalPages} pages]`)
+    }
+    return { title, content: sections.join('\n\n') }
+  } finally {
+    await pdf.cleanup().catch(() => {})
+  }
 }
 
 const HREF_PATTERN = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
@@ -144,9 +237,12 @@ function extractPagination(html: string, baseURL: string): PaginationLinks | und
   return links.next === undefined && links.last === undefined ? undefined : links
 }
 
-/** Read a response body while enforcing a byte cap. */
-async function readLimited(response: Response, maxBytes: number): Promise<string> {
-  if (!response.body) return ''
+/** Read response bytes up to `maxBytes`. */
+async function readLimitedBytes(
+  response: Response,
+  maxBytes: number,
+): Promise<{ buffer: Buffer; truncated: boolean }> {
+  if (!response.body) return { buffer: Buffer.alloc(0), truncated: false }
 
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
@@ -175,7 +271,13 @@ async function readLimited(response: Response, maxBytes: number): Promise<string
     reader.releaseLock()
   }
 
-  const text = new TextDecoder().decode(Buffer.concat(chunks))
+  return { buffer: Buffer.concat(chunks), truncated }
+}
+
+/** Read a response body as UTF-8 text while enforcing a byte cap. */
+async function readLimited(response: Response, maxBytes: number): Promise<string> {
+  const { buffer, truncated } = await readLimitedBytes(response, maxBytes)
+  const text = new TextDecoder().decode(buffer)
   return truncated ? `${text}\n[content truncated at ${maxBytes} bytes]` : text
 }
 
@@ -205,7 +307,7 @@ function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 429 || status >= 500
 }
 
-/** Direct HTTP backend: fetch one page and turn HTML into plain text. */
+/** Direct HTTP backend: fetch HTML (with Readability article extraction), plain text, or PDF. */
 export class HttpFetchBackend implements FetchBackend {
   readonly name = 'http'
 
@@ -221,7 +323,7 @@ export class HttpFetchBackend implements FetchBackend {
         redirect: 'follow',
         headers: {
           'user-agent': 'AgentCrawler/0.1',
-          accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5',
+          accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,application/pdf;q=0.8,*/*;q=0.5',
         },
         signal,
       })
@@ -238,6 +340,21 @@ export class HttpFetchBackend implements FetchBackend {
     }
 
     const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+    const finalUrl = response.url || url.toString()
+    const isPdf = contentType.includes('application/pdf') || /\.pdf(?:[?#]|$)/i.test(finalUrl)
+    if (isPdf) {
+      const declared = Number(response.headers.get('content-length') ?? '0')
+      if (declared > MAX_PDF_BYTES) {
+        throw new FetchError(`PDF exceeds ${MAX_PDF_BYTES} byte limit (${declared} bytes)`, response.status, false)
+      }
+      const { buffer, truncated } = await readLimitedBytes(response, MAX_PDF_BYTES)
+      if (truncated) {
+        throw new FetchError(`PDF exceeds ${MAX_PDF_BYTES} byte limit`, response.status, false)
+      }
+      const extracted = await extractPdfContent(new Uint8Array(buffer))
+      return { url: finalUrl, title: extracted.title, content: extracted.content }
+    }
+
     const isHtml = contentType.includes('html')
     const isText = !contentType || /text\/|json|xml|javascript/.test(contentType)
     if (!isHtml && !isText) {
@@ -245,13 +362,12 @@ export class HttpFetchBackend implements FetchBackend {
     }
 
     const body = await readLimited(response, MAX_BYTES)
-    const finalUrl = response.url || url.toString()
     if (!isHtml) {
       return { url: finalUrl, title: '', content: body }
     }
 
-    const { title, text } = htmlToText(body)
     const pagination = extractPagination(body, finalUrl)
+    const { title, text } = extractHtmlContent(body, pagination !== undefined)
     return {
       url: finalUrl,
       title,

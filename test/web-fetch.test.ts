@@ -12,6 +12,7 @@ import * as serperFetch from '../src/plugins/web-fetch/backends/serper.ts'
 import * as tavilyFetch from '../src/plugins/web-fetch/backends/tavily.ts'
 import * as firecrawlFetch from '../src/plugins/web-fetch/backends/firecrawl.ts'
 import * as httpFetch from '../src/plugins/web-fetch/http.ts'
+import { extractHtmlContent } from '../src/plugins/web-fetch/http.ts'
 import { FallbackFetchBackend } from '../src/plugins/web-fetch/fallback.ts'
 import { WebFetchService } from '../src/plugins/web-fetch/service.ts'
 import * as webFetchTool from '../src/plugins/web-fetch/tool.ts'
@@ -1144,6 +1145,81 @@ test('web_fetch_many fetches pages concurrently but keeps input order', async ()
     const second = output.indexOf('/page-2')
     const third = output.indexOf('/page-3')
     assert.ok(first < second && second < third, 'sections must follow input order')
+  } finally {
+    await ctx.fiber.dispose()
+    await close(server)
+  }
+})
+
+/** Minimal valid single-page PDF containing the literal text "Hello Agent Crawler PDF". */
+function samplePdfBuffer(): Buffer {
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
+    '4 0 obj\n<< /Length 55 >>\nstream\nBT /F1 12 Tf 20 100 Td (Hello Agent Crawler PDF) Tj ET\nendstream\nendobj\n',
+    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets: number[] = [0]
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(pdf, 'utf8'))
+    pdf += obj
+  }
+  const xrefPos = Buffer.byteLength(pdf, 'utf8')
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (let i = 1; i < offsets.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`
+  return Buffer.from(pdf, 'utf8')
+}
+
+test('extractHtmlContent strips nav and footer noise via Readability while preserving article and published date', () => {
+  const html = `<!doctype html><html><head>
+    <title>NASA OSIRIS-REx Landing</title>
+    <meta property="article:published_time" content="2023-09-24T14:52:00Z" />
+  </head><body>
+    <header><nav><a href="/">Home</a> <a href="/news">News</a> <a href="/about">About</a> <a href="/contact">Contact Us</a></nav></header>
+    <aside class="sidebar"><div>Related Link 1</div><div>Subscribe to our newsletter now!</div></aside>
+    <main><article>
+      <h1>Capsule Containing Asteroid Bennu Sample Has Landed</h1>
+      <p>The OSIRIS-REx sample return capsule touched down safely at 8:52 a.m. MDT on Sunday, Sept. 24, 2023, in a targeted area of the Department of Defense Utah Test and Training Range near Salt Lake City.</p>
+      <p>Within an hour and a half, the capsule will be transported by helicopter to a temporary clean room set up in a hangar on the training range, where it will undergo initial processing and disassembly.</p>
+      <p>Scientists around the world are eagerly awaiting the pristine asteroid material collected from Bennu, which may hold clues about the origins of our solar system and the building blocks of life on Earth.</p>
+    </article></main>
+    <footer><p>Copyright 2023 Example Portal. Privacy Policy. Cookie Settings.</p></footer>
+  </body></html>`
+
+  const extracted = extractHtmlContent(html, false)
+  assert.match(extracted.title, /OSIRIS-REx|Bennu/i)
+  assert.match(extracted.text, /Published: 2023-09-24T14:52:00Z/)
+  assert.match(extracted.text, /8:52 a.m. MDT/)
+  assert.doesNotMatch(extracted.text, /Subscribe to our newsletter/)
+  assert.doesNotMatch(extracted.text, /Cookie Settings/)
+})
+
+test('web_fetch HTTP backend extracts readable text from PDF responses', async () => {
+  const pdfBytes = samplePdfBuffer()
+  const server = createServer((_request, response) => {
+    response.writeHead(200, {
+      'content-type': 'application/pdf',
+      'content-length': String(pdfBytes.byteLength),
+    })
+    response.end(pdfBytes)
+  })
+  const baseURL = await listen(server)
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'http' })
+    await ctx.plugin(httpFetch)
+    await ctx.plugin(webFetchTool)
+
+    const output = await ctx.tools.execute('web_fetch', JSON.stringify({ url: `${baseURL}/report.pdf` }))
+    assert.match(output, /[Page 1]/)
+    assert.match(output, /Hello Agent Crawler PDF/)
   } finally {
     await ctx.fiber.dispose()
     await close(server)

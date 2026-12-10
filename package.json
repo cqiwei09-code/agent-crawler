@@ -23,7 +23,10 @@
   "dependencies": {
     "@deepseek-ai/cordis": "^4.0.5",
     "@mariozechner/pi-tui": "0.73.1",
+    "@mozilla/readability": "^0.6.0",
+    "linkedom": "^0.18.15",
     "sharp": "0.35.5",
+    "unpdf": "^3.0.0",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
