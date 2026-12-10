@@ -92,7 +92,9 @@ export function extractHtmlContent(
   hasPagination = false,
 ): { title: string; text: string } {
   const raw = htmlToText(html)
-  if (hasPagination || raw.text.length < 400) {
+  // Only run Readability on long, non-paginated, non-tabular pages so structured
+  // tables (earnings, resolutions) and infoboxes (UNESCO) are never stripped.
+  if (hasPagination || raw.text.length < 4_000 || /<table\b/i.test(html)) {
     return { title: raw.title, text: raw.text }
   }
 
@@ -100,7 +102,7 @@ export function extractHtmlContent(
     const { document } = parseHTML(html)
     const article = new Readability(document).parse()
     const body = article?.textContent ? normalizeText(article.textContent) : ''
-    if (body.length < 200) {
+    if (body.length < 200 || body.length < raw.text.length * 0.25) {
       return { title: raw.title, text: raw.text }
     }
 

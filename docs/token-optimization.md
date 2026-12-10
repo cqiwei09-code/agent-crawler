@@ -54,7 +54,8 @@
 
 - **证据边界与前提核查**（`src/core/system-prompt/index.ts`）：严禁将来源未写明的细节脑补外推；对多源共创或前提不成立的问题先拆解各方出处并标注“公开资料未披露”。
 - **HTML 发布时间元数据保留**（`src/plugins/web-fetch/http.ts`）：自动提取 `article:published_time` / `datePublished`，补齐时间线核验依据。
-- **中英文搜索自适应路由**（`src/plugins/websearch/service.ts`）：含中文（CJK）查询优先走 `deepseek`（约 350ms，国内资讯与社区覆盖好），英文查询维持配置首选。
+- **搜索源按配置顺序级联**（`src/plugins/websearch/service.ts`）：严格遵循配置优先级（`tavily -> serper -> deepseek`）级联回退，避免中文查询强行切到单源导致召回下降。
+- **Readability 表格与短页保护**（`src/plugins/web-fetch/http.ts`）：仅对非分页、无 `<table>` 且正文长度 >= 4,000 字符的长文章启用 Readability 提纯，保留财报表格与维基信息框。
 - **快失败与短 JSON 早停**（`src/plugins/web-fetch/fallback.ts`、`backends/{deepseek,tavily}.ts`、`http.ts`）：收紧单后端超时（12～15s），合法紧凑 JSON 响应直接早停不再冗余回退。
 - **会话内去重与反爬域名熔断**（`src/core/agent-loop/index.ts`）：完全相同的只读工具调用 0ms 短路；同一域名连续 2 次触发 401/403/反爬校验后熔断并提示改用 `site:` 搜索。
 - **TUI 实时 Token 与缓存看板**（`src/app/tui.ts`）：底部状态栏接入 `onUsage` 实时展示 `tokens`、`cache` 命中率与 `rounds`。

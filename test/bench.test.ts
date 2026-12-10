@@ -449,7 +449,7 @@ test('FallbackFetchBackend stops immediately on a valid compact JSON payload', a
   assert.match(result.content, /21477/)
 })
 
-test('WebSearchService routes Chinese queries to deepseek first while keeping configured order for English', async () => {
+test('WebSearchService respects configured provider priority in cascade mode', async () => {
   const ctx = new Context()
   const order: string[] = []
   try {
@@ -475,12 +475,8 @@ test('WebSearchService routes Chinese queries to deepseek first while keeping co
       },
     })
 
-    await ctx.webSearch.search({ query: 'OSIRIS-REx landing time' })
-    assert.equal(order[0], 'tavily')
-
-    order.length = 0
     await ctx.webSearch.search({ query: '知乎 赵泠 回答数' })
-    assert.equal(order[0], 'deepseek')
+    assert.equal(order[0], 'tavily')
   } finally {
     await ctx.fiber.dispose()
   }

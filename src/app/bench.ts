@@ -31,8 +31,8 @@ import { preparePrompt, scrubSignedUrls } from './bench-attachments.ts'
 import { BENCH_PRESET_FILE, loadPresetFile } from './preset-loader.ts'
 import { resolvePresetPlugin } from './preset-resolver.ts'
 
-/** Soft deadline (95s) leaving ample margin before the platform's 180s hard kill. */
-const SOFT_DEADLINE_MS = 95_000
+/** Soft deadline (125s) leaving ample margin before the platform's 180s hard kill. */
+const SOFT_DEADLINE_MS = 125_000
 
 /** Maximum tool-call rounds per bench task before final synthesis. */
 const BENCH_MAX_ROUNDS = 12

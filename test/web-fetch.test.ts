@@ -1175,18 +1175,21 @@ function samplePdfBuffer(): Buffer {
   return Buffer.from(pdf, 'utf8')
 }
 
-test('extractHtmlContent strips nav and footer noise via Readability while preserving article and published date', () => {
+test('extractHtmlContent strips nav/footer noise on long articles while preserving tabular pages intact', () => {
+  const fillerNav = Array.from({ length: 80 }, (_, i) => `<a href="/cat/${i}">Navigation Menu Link ${i}</a>`).join(' ')
+  const fillerBody = Array.from({ length: 12 }, (_, i) =>
+    `<p>Paragraph ${i}: The OSIRIS-REx mission returned pristine asteroid Bennu samples to Earth for planetary science analysis in clean rooms across partner laboratories.</p>`,
+  ).join('\n')
   const html = `<!doctype html><html><head>
     <title>NASA OSIRIS-REx Landing</title>
     <meta property="article:published_time" content="2023-09-24T14:52:00Z" />
   </head><body>
-    <header><nav><a href="/">Home</a> <a href="/news">News</a> <a href="/about">About</a> <a href="/contact">Contact Us</a></nav></header>
-    <aside class="sidebar"><div>Related Link 1</div><div>Subscribe to our newsletter now!</div></aside>
+    <header><nav>${fillerNav}</nav></header>
+    <aside class="sidebar"><div>Subscribe to our newsletter now!</div></aside>
     <main><article>
       <h1>Capsule Containing Asteroid Bennu Sample Has Landed</h1>
       <p>The OSIRIS-REx sample return capsule touched down safely at 8:52 a.m. MDT on Sunday, Sept. 24, 2023, in a targeted area of the Department of Defense Utah Test and Training Range near Salt Lake City.</p>
-      <p>Within an hour and a half, the capsule will be transported by helicopter to a temporary clean room set up in a hangar on the training range, where it will undergo initial processing and disassembly.</p>
-      <p>Scientists around the world are eagerly awaiting the pristine asteroid material collected from Bennu, which may hold clues about the origins of our solar system and the building blocks of life on Earth.</p>
+      ${fillerBody}
     </article></main>
     <footer><p>Copyright 2023 Example Portal. Privacy Policy. Cookie Settings.</p></footer>
   </body></html>`
@@ -1194,9 +1197,13 @@ test('extractHtmlContent strips nav and footer noise via Readability while prese
   const extracted = extractHtmlContent(html, false)
   assert.match(extracted.title, /OSIRIS-REx|Bennu/i)
   assert.match(extracted.text, /Published: 2023-09-24T14:52:00Z/)
-  assert.match(extracted.text, /8:52 a.m. MDT/)
+  assert.match(extracted.text, /8:52 a\.m\. MDT/)
   assert.doesNotMatch(extracted.text, /Subscribe to our newsletter/)
   assert.doesNotMatch(extracted.text, /Cookie Settings/)
+
+  const tableHtml = `<html><head><title>Interim Results</title></head><body>${fillerBody}<table><tr><td>Listing expenses</td><td>5,733</td></tr></table></body></html>`
+  const tableExtracted = extractHtmlContent(tableHtml, false)
+  assert.match(tableExtracted.text, /5,733/)
 })
 
 test('web_fetch HTTP backend extracts readable text from PDF responses', async () => {

@@ -182,18 +182,12 @@ export class WebSearchService extends Service {
     return [...this.providers.keys()]
   }
 
-  /** Providers ordered by initial preference (CJK-aware), then observed and learned quality. */
-  private ranked(category: string, query = ''): string[] {
+  /** Providers ordered by initial preference, then observed and learned quality. */
+  private ranked(category: string): string[] {
     const names: string[] = []
     const seen = new Set<string>()
 
-    // Chinese queries prefer DeepSeek Search first (~350ms, strong domestic web coverage).
-    const preferChinese = /[\u4e00-\u9fff]/.test(query)
-    const initial = preferChinese
-      ? ['deepseek', this.provider, this.fallback]
-      : [this.provider, this.fallback]
-
-    for (const candidate of initial) {
+    for (const candidate of [this.provider, this.fallback]) {
       if (candidate !== 'none' && this.providers.has(candidate) && !seen.has(candidate)) {
         seen.add(candidate)
         names.push(candidate)
@@ -270,7 +264,7 @@ export class WebSearchService extends Service {
       return { results, provider: explicit.name, strategy: 'cascade' }
     }
 
-    const names = this.ranked(category, request.query)
+    const names = this.ranked(category)
     if (names.length === 0) {
       throw new SearchError('no search providers registered', undefined, false)
     }
