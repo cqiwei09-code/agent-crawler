@@ -40,6 +40,8 @@ export interface RunOptions {
   signal?: AbortSignal
   onToolCall?: (name: string, argumentsJson: string) => void
   onToolResult?: (name: string, result: string) => void
+  /** Override the per-turn round cap; the loop default applies when omitted. */
+  maxRounds?: number
 }
 
 /** Selected provider/model route for a session. */
@@ -163,7 +165,8 @@ export class AgentLoop extends Service {
       source: { kind: 'user' },
     }), { surfaceOp: 'append' })
 
-    for (let round = 1; round <= MAX_ROUNDS; round++) {
+    const maxRounds = options.maxRounds ?? MAX_ROUNDS
+    for (let round = 1; round <= maxRounds; round++) {
       options.signal?.throwIfAborted()
 
       const result = await this.ctx.llm.complete({
@@ -232,6 +235,6 @@ export class AgentLoop extends Service {
       }
     }
 
-    throw new Error(`agent reached ${MAX_ROUNDS} rounds without a final answer`)
+    throw new Error(`agent reached ${options.maxRounds ?? MAX_ROUNDS} rounds without a final answer`)
   }
 }

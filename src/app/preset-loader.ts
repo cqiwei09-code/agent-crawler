@@ -18,7 +18,21 @@ const HOST_APP_DIR = fileURLToPath(new URL('.', import.meta.url))
  * Resolved from this module rather than the working directory, so the same
  * default works when the CLI is started from another directory.
  */
-export const DEFAULT_PRESET_FILE = resolve(HOST_APP_DIR, '../../src/core/preset/standard.yml')
+export const DEFAULT_PRESET_FILE = presetSourcePath('src/core/preset/standard.yml')
+
+/**
+ * Resolve a preset file under the repo's `src/` tree.
+ *
+ * `tsc` does not copy YAML into `lib/`, so presets are always read from the
+ * source tree. HOST_APP_DIR is `<repo>/src/app` or `<repo>/lib/app`, so two
+ * levels up is the repo root in both cases.
+ */
+function presetSourcePath(relative: string): string {
+  return resolve(HOST_APP_DIR, '../..', relative)
+}
+
+/** Preset used by Harness Bench mode; it belongs to the app, not core. */
+export const BENCH_PRESET_FILE = presetSourcePath('src/app/presets/bench.yml')
 
 
 function isRecord(value: unknown): value is Record<string, unknown> {

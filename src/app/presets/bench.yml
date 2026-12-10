@@ -1,0 +1,51 @@
+# Harness Bench composition.
+#
+# The runner supplies the model URL and key per task, so this preset avoids
+# providers that need their own keys. Web access uses the direct HTTP backend
+# and Firecrawl (which falls back to Keyless), so a bench run needs no
+# Tavily/Serper credentials.
+
+id: bench
+
+plugins:
+  - id: attachment-local
+    name: attachment-local
+    config:
+      root: .agent-crawler/attachments
+
+  # Search is off by default: the bench model URL is task-specific and may not
+  # expose a search endpoint. Enable it only if a bench needs it and the
+  # endpoint is known.
+  - id: web-search-service
+    name: web-search-service
+    config:
+      provider: deepseek
+      fallback: none
+      strategy: cascade
+    disabled: true
+
+  - id: web-fetch-service
+    name: web-fetch-service
+    config:
+      # HTTP only: the Keyless Firecrawl tier rate-limits quickly under a
+      # bench run, and a rate-limited fetch is worse than no fallback.
+      provider: http
+      fallbacks: []
+
+  - id: web-fetch-http
+    name: web-fetch-http
+
+  - id: tool-web-search
+    name: tool-web-search
+    disabled: true
+
+  - id: tool-web-fetch
+    name: tool-web-fetch
+
+  - id: tool-read-image
+    name: tool-read-image
+
+  - id: tool-read-file
+    name: tool-read-file
+    config:
+      root: .

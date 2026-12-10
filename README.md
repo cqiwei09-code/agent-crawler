@@ -23,6 +23,8 @@
   错误分类。
 - [Serper 后端](docs/serper.md)：Serper Search 与 Scrape 的请求、响应映射和
   可选启用方式。
+- [Harness Bench 接入](docs/bench.md)：评测平台的调用协议、输出格式、
+  轨迹规范和已知问题。
 - [模型协议适配](docs/protocols.md)：Chat Completions、Responses API 和 Gemini
   的字段对照与适配器结构。
 - [图片附件设计](docs/attachment.md)：附件 seam、内容寻址存储、准入校验和
