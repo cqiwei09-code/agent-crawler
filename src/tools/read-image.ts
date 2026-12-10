@@ -4,8 +4,8 @@
 import { readFile as readFileAsync, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { admitEncodedImages } from '../core/attachment/index.ts'
-import type { ImageMediaType } from '../core/attachment/index.ts'
+import { admitEncodedImages } from '../plugins/attachment/index.ts'
+import type { ImageMediaType } from '../plugins/attachment/index.ts'
 
 /** Cordis plugin name used by diagnostics. */
 export const name = 'tool-read-image'

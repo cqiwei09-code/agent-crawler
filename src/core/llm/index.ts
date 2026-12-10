@@ -3,6 +3,7 @@
 
 export { ToolCallId } from './brand.ts'
 export {
+  createAssistantMessage,
   createSystemMessage,
   createToolResultMessage,
   createUserMessage,
@@ -17,6 +18,8 @@ export type {
 export { LlmService } from './runtime.ts'
 export type {
   ContentBlock,
+  ImageAttachmentRef,
+  ImageMediaType,
   TokenUsage,
   ToolCallBlock,
   ToolSchema,

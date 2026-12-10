@@ -13,6 +13,32 @@ const SINGLE_DEFAULT_MAX_CHARS = 6000
 const BATCH_DEFAULT_MAX_CHARS = 4000
 const MAX_BATCH_URLS = 10
 
+/** Pages fetched at once by `web_fetch_many`. */
+const BATCH_CONCURRENCY = 3
+
+/**
+ * Map items with a bounded number of concurrent workers.
+ *
+ * Results keep input order; one failing item does not stop the others.
+ */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length)
+  let next = 0
+  const run = async (): Promise<void> => {
+    while (true) {
+      const index = next++
+      if (index >= items.length) return
+      results[index] = await worker(items[index] as T)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+  return results
+}
+
 /** Read an object-shaped tool argument payload. */
 function asObject(args: unknown): Record<string, unknown> {
   if (typeof args !== 'object' || args === null || Array.isArray(args)) {
@@ -212,15 +238,17 @@ export function apply(ctx: Context): void {
       const sections: string[] = []
       let totalMatches = 0
 
-      for (const rawUrl of rawUrls) {
+      // Fetch a bounded number of pages at once. Ten sequential pages at
+      // ~1s each is ten seconds of waiting; three at a time keeps the request
+      // rate modest while cutting wall time roughly by the batch width.
+      const results = await mapWithConcurrency(rawUrls, BATCH_CONCURRENCY, async (rawUrl) => {
         signal?.throwIfAborted()
 
         let url: URL
         try {
           url = normalizeUrl(rawUrl)
         } catch (error) {
-          sections.push(`URL: ${String(rawUrl)}\nERROR: ${(error as Error).message}`)
-          continue
+          return { section: `URL: ${String(rawUrl)}\nERROR: ${(error as Error).message}`, matches: 0 }
         }
 
         const header = [`URL: ${url.toString()}`]
@@ -237,18 +265,25 @@ export function apply(ctx: Context): void {
           if (result.pagination?.last !== undefined) header.push(`Last page: ${result.pagination.last}`)
 
           let content = result.content
+          let matches = 0
           if (filter !== '') {
             const filtered = filterLines(content, filter)
-            totalMatches += filtered.matches
+            matches = filtered.matches
             header.push(`Matches: ${filtered.matches}`)
             content = filtered.text || '(no matching lines)'
           }
           header.push('', clip(content, maxChars))
-          sections.push(header.join('\n'))
+          return { section: header.join('\n'), matches }
         } catch (error) {
           header.push(`ERROR: ${(error as Error).message}`)
-          sections.push(header.join('\n'))
+          return { section: header.join('\n'), matches: 0 }
         }
+      })
+
+      // Output stays in input order even though fetches ran concurrently.
+      for (const result of results) {
+        totalMatches += result.matches
+        sections.push(result.section)
       }
 
       if (filter !== '') sections.push(`Total matches: ${totalMatches}`)

@@ -87,6 +87,12 @@ plugins:
   - id: tool-web-fetch
     name: tool-web-fetch
 
+  - id: browse-service
+    name: browse-service
+
+  - id: tool-browse-interact
+    name: tool-browse-interact
+
   - id: tool-read-image
     name: tool-read-image
 

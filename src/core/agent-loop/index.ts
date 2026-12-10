@@ -13,10 +13,11 @@ import {
 import type {
   AssistantMessage,
   ContentBlock,
+  ImageAttachmentRef,
   ToolCallBlock,
   ToolSchema,
 } from '../llm/index.ts'
-import type { ImageAttachmentRef } from '../attachment/index.ts'
+
 import type { Session } from '../session/index.ts'
 import type {} from '../session/index.ts'
 import type {} from '../system-prompt/index.ts'
@@ -183,16 +184,12 @@ export class AgentLoop extends Service {
       const calls = toolCallsOf(result.message)
       if (calls.length === 0) return textOf(result.message.content).trim()
 
-      for (const call of calls) {
+      // Run the calls of one assistant turn concurrently. Independent tool
+      // calls (for example several read_image or web_fetch calls) would
+      // otherwise serialize, and the model already asked for all of them.
+      // Logs are still appended in call order, so replay stays deterministic.
+      const outcomes = await Promise.all(calls.map(async (call) => {
         options.onToolCall?.(call.name, call.arguments)
-        session.append('tool/call', {
-          turn,
-          step: round,
-          callId: call.id,
-          name: call.name,
-          arguments: call.arguments,
-        })
-
         let content: readonly ContentBlock[]
         let isError = false
         let preview = ''
@@ -211,7 +208,17 @@ export class AgentLoop extends Service {
           preview = `Tool error: ${error instanceof Error ? error.message : String(error)}`
           content = [{ type: 'text', text: preview }]
         }
+        return { call, content, isError, preview }
+      }))
 
+      for (const { call, content, isError, preview } of outcomes) {
+        session.append('tool/call', {
+          turn,
+          step: round,
+          callId: call.id,
+          name: call.name,
+          arguments: call.arguments,
+        })
         session.append('tool/result', {
           turn,
           step: round,

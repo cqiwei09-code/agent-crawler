@@ -10,6 +10,8 @@ import { AgentLoop } from './core/agent-loop/index.ts'
 import { LlmService } from './core/llm/index.ts'
 import { PresetRegistry } from './core/preset/index.ts'
 import * as deepseek from './plugins/providers/deepseek/index.ts'
+import * as gemini from './plugins/providers/gemini-provider/index.ts'
+import * as openaiResponses from './plugins/providers/openai-responses-provider/index.ts'
 import * as seed from './plugins/providers/seed/index.ts'
 import { SessionStore } from './core/session/index.ts'
 import { SystemPrompt } from './core/system-prompt/index.ts'
@@ -19,6 +21,24 @@ import { loadPresetFile } from './app/preset-loader.ts'
 import { resolvePresetPlugin } from './app/preset-resolver.ts'
 import { runTopic } from './app/run.ts'
 import { runTui } from './app/tui.ts'
+
+/** LLM routes the CLI can select with LLM_PROVIDER. */
+const LLM_PROVIDERS = ['deepseek', 'seed', 'openai-responses', 'gemini'] as const
+type LlmProvider = (typeof LLM_PROVIDERS)[number]
+
+/** Env var names each route reads for its key, base URL and model. */
+const PROVIDER_ENV: Record<LlmProvider, { apiKeyEnv: string; baseURLEnv: string; modelEnv: string }> = {
+  deepseek: { apiKeyEnv: 'DEEPSEEK_API_KEY', baseURLEnv: 'DEEPSEEK_BASE_URL', modelEnv: 'DEEPSEEK_MODEL' },
+  seed: { apiKeyEnv: 'SEED_API_KEY', baseURLEnv: 'SEED_BASE_URL', modelEnv: 'SEED_MODEL' },
+  'openai-responses': { apiKeyEnv: 'OPENAI_API_KEY', baseURLEnv: 'OPENAI_BASE_URL', modelEnv: 'OPENAI_MODEL' },
+  gemini: { apiKeyEnv: 'GEMINI_API_KEY', baseURLEnv: 'GEMINI_BASE_URL', modelEnv: 'GEMINI_MODEL' },
+}
+
+/** Model id for one route, or undefined when its model env var is missing. */
+function modelFor(provider: string): string | undefined {
+  if (provider === 'deepseek') return env('DEEPSEEK_MODEL') ?? 'deepseek-flash'
+  return env(PROVIDER_ENV[provider as LlmProvider].modelEnv)
+}
 
 /** Read a non-empty environment variable. */
 function env(name: string): string | undefined {
@@ -80,23 +100,18 @@ async function main(): Promise<void> {
   }
 
   const provider = env('LLM_PROVIDER') ?? 'deepseek'
-  if (provider !== 'deepseek' && provider !== 'seed') {
-    configError(`LLM_PROVIDER must be "deepseek" or "seed", got "${provider}"`)
+  if (!(LLM_PROVIDERS as readonly string[]).includes(provider)) {
+    configError(`LLM_PROVIDER must be one of ${LLM_PROVIDERS.join(', ')}, got "${provider}"`)
     return
   }
-  const model = provider === 'seed'
-    ? env('SEED_MODEL')
-    : env('DEEPSEEK_MODEL') ?? 'deepseek-flash'
+  const model = modelFor(provider)
   if (model === undefined) {
-    configError('SEED_MODEL is required when LLM_PROVIDER=seed')
+    configError(`${PROVIDER_ENV[provider as LlmProvider].modelEnv} is required when LLM_PROVIDER=${provider}`)
     return
   }
-  if (provider === 'deepseek' && env('DEEPSEEK_API_KEY') === undefined) {
-    configError('DEEPSEEK_API_KEY is not set')
-    return
-  }
-  if (provider === 'seed' && env('SEED_API_KEY') === undefined) {
-    configError('SEED_API_KEY is not set')
+  const requiredKey = PROVIDER_ENV[provider as LlmProvider].apiKeyEnv
+  if (env(requiredKey) === undefined) {
+    configError(`${requiredKey} is not set`)
     return
   }
 
@@ -115,6 +130,22 @@ async function main(): Promise<void> {
       ...(seedKey ? { apiKey: seedKey } : {}),
       ...(seedBaseURL ? { baseURL: seedBaseURL } : {}),
     })
+    // Responses API and Gemini providers are optional: they load only when
+    // their key is present, so the default setup does not require them.
+    const responsesKey = env('OPENAI_API_KEY')
+    if (responsesKey !== undefined) {
+      await ctx.plugin(openaiResponses, {
+        apiKey: responsesKey,
+        ...(env('OPENAI_BASE_URL') ? { baseURL: env('OPENAI_BASE_URL') as string } : {}),
+      })
+    }
+    const geminiKey = env('GEMINI_API_KEY')
+    if (geminiKey !== undefined) {
+      await ctx.plugin(gemini, {
+        apiKey: geminiKey,
+        ...(env('GEMINI_BASE_URL') ? { baseURL: env('GEMINI_BASE_URL') as string } : {}),
+      })
+    }
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(SessionStore)
     await ctx.plugin(ToolRegistry)

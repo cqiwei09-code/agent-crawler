@@ -3,33 +3,10 @@
 // 按本项目需要复制：图片附件的引用、保存与限额类型；未复制文件附件和
 // 请求版本（ImageRequestTarget / RequestImageAttachment）相关类型。
 
-import type { AttachmentId } from './brand.ts'
+import type { ImageAttachmentRef, ImageMediaType } from '../../core/llm/types.ts'
 
 export type { AttachmentId } from './brand.ts'
-
-/** Raster image formats accepted by the version-one attachment path. */
-export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
-
-/**
- * Durable, serializable reference to one immutable normalized image.
- *
- * The reference never carries bytes, a filesystem path, or a provider URL, so
- * it can be stored in session events and replayed on another machine.
- */
-export interface ImageAttachmentRef {
-  /** Opaque storage identifier; never a filesystem path or bearer URL. */
-  attachmentId: AttachmentId
-  /** Media type verified from the stored bytes. */
-  mediaType: ImageMediaType
-  /** Exact encoded byte length. */
-  bytes: number
-  /** Intrinsic encoded width in pixels. */
-  width: number
-  /** Intrinsic encoded height in pixels. */
-  height: number
-  /** Optional display name stripped of local path information. */
-  name?: string
-}
+export type { ImageAttachmentRef, ImageMediaType }
 
 /** Deployment-resolved limits used by upload admission. */
 export interface ImageAttachmentLimits {

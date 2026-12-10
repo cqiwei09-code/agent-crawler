@@ -9,8 +9,38 @@
  * make the content, source, and finish unions extensible.
  */
 
-import type { ImageAttachmentRef } from '../attachment/index.ts'
 import type { ToolCallId } from './brand.ts'
+
+/**
+ * Raster image formats accepted for model input.
+ *
+ * Declared here because ImageBlock is part of the message vocabulary; the
+ * attachment plugin imports this type rather than the other way round.
+ */
+export type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+
+/**
+ * Durable, serializable reference to one immutable normalized image.
+ *
+ * The message carries a reference, never bytes, a filesystem path, or a
+ * provider URL, so the session log stays replayable. Reference:
+ * deepseek-harness `packages/attachment/attachment/src/types.ts`,
+ * dsh-v0.2.2-rc.1, MIT.
+ */
+export interface ImageAttachmentRef {
+  /** Opaque storage identifier; never a filesystem path or bearer URL. */
+  attachmentId: string
+  /** Media type verified from the stored bytes. */
+  mediaType: ImageMediaType
+  /** Exact encoded byte length. */
+  bytes: number
+  /** Intrinsic encoded width in pixels. */
+  width: number
+  /** Intrinsic encoded height in pixels. */
+  height: number
+  /** Optional display name stripped of local path information. */
+  name?: string
+}
 
 /** Plain text visible to the end user. */
 export interface TextBlock {

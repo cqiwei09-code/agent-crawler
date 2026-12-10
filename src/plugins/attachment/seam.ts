@@ -33,14 +33,14 @@ import type {
   StoredImageAttachment,
 } from './types.ts'
 
-export { AttachmentId } from './brand.ts'
+
 export { AttachmentError, isAttachmentError } from './error.ts'
 export type { AttachmentErrorCode } from './error.ts'
 export { detectImage, probeImage } from './image.ts'
 export type { DetectedImage } from './image.ts'
 export { canPassThroughNormalization, normalizeImage } from './normalization.ts'
 export type { NormalizationPolicy, NormalizedImage } from './normalization.ts'
-export { DEFAULT_IMAGE_LIMITS } from './types.ts'
+
 export type {
   EncodedImageAttachment,
   ImageAttachmentLimits,

@@ -180,3 +180,54 @@ test('ask attaches queued images to the user message', async () => {
     await ctx.fiber.dispose()
   }
 })
+
+test('independent tool calls in one turn run concurrently', async () => {
+  const ctx = new Context()
+  try {
+    await ctx.plugin(LlmService)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(AgentLoop)
+
+    let round = 0
+    ctx.llm.registerAdapter({
+      provider: 'fake',
+      async complete() {
+        round++
+        if (round === 1) {
+          return {
+            content: [
+              { type: 'tool-call', id: ToolCallId('a'), name: 'slow', arguments: '{}' },
+              { type: 'tool-call', id: ToolCallId('b'), name: 'slow', arguments: '{}' },
+            ],
+            finishReason: { kind: 'tool-calls' as const },
+          }
+        }
+        return { content: [{ type: 'text', text: 'done' }], finishReason: { kind: 'stop' as const } }
+      },
+    })
+
+    let running = 0
+    let peak = 0
+    ctx.tools.register({
+      name: 'slow',
+      description: 'sleeps briefly',
+      parameters: { type: 'object' },
+      async execute() {
+        running++
+        peak = Math.max(peak, running)
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        running--
+        return 'ok'
+      },
+    })
+
+    const answer = await ctx.agentLoop.run('go', { provider: 'fake', model: 'm' })
+    assert.equal(answer, 'done')
+    // Serial execution would never exceed 1 concurrent tool.
+    assert.equal(peak, 2)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

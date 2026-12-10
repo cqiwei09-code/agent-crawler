@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { attachmentImageResolver, OpenAICompatibleAdapter } from '../openai-compatible.ts'
+import { attachmentImageResolver } from '../image-resolver.ts'
+import { OpenAICompatibleAdapter } from '../openai-compatible.ts'
 
 /** Configuration accepted by the DeepSeek provider plugin. */
 export interface Config {

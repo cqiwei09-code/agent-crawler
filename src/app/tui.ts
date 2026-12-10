@@ -18,8 +18,8 @@ import {
   type SelectListTheme,
 } from '@mariozechner/pi-tui'
 import type { AgentService } from '../core/agent/index.ts'
-import { admitEncodedImages } from '../core/attachment/index.ts'
-import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '../core/attachment/index.ts'
+import { admitEncodedImages } from '../plugins/attachment/index.ts'
+import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '../plugins/attachment/index.ts'
 import type { WebSearchService } from '../plugins/websearch/service.ts'
 
 const colorEnabled = process.env.NO_COLOR === undefined

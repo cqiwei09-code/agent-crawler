@@ -999,7 +999,13 @@ test('web_fetch maps Firecrawl scrape requests and content', async () => {
 
     assert.equal(authorization, 'Bearer fc-test')
     assert.equal(path, '/v2/scrape')
-    assert.deepEqual(body, { url: 'https://example.com/article', formats: ['markdown'] })
+    assert.deepEqual(body, {
+      url: 'https://example.com/article',
+      formats: ['markdown'],
+      onlyMainContent: true,
+      blockAds: true,
+      timeout: 50_000,
+    })
     assert.match(output, /URL: https:\/\/example\.com\/final/)
     assert.match(output, /Title: Firecrawl 页面/)
     assert.match(output, /\[text truncated at 500 chars\]/)
@@ -1083,6 +1089,63 @@ test('Firecrawl treats empty markdown as a retryable failure', async () => {
       },
     )
   } finally {
+    await close(server)
+  }
+})
+
+test('Firecrawl accepts a title returned as an array', async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({
+      success: true,
+      data: {
+        markdown: `# body\n\n${'x'.repeat(300)}`,
+        metadata: { title: ['', 'First real title', 'Second'] },
+      },
+    }))
+  })
+  const baseURL = await listen(server)
+  const backend = new firecrawlFetch.FirecrawlFetchBackend({ apiKey: 'k', baseURL })
+  try {
+    const result = await backend.fetch({ url: 'https://example.com' })
+    assert.equal(result.title, 'First real title')
+  } finally {
+    await close(server)
+  }
+})
+
+test('web_fetch_many fetches pages concurrently but keeps input order', async () => {
+  let running = 0
+  let peak = 0
+
+  const server = createServer((request, response) => {
+    running++
+    peak = Math.max(peak, running)
+    setTimeout(() => {
+      running--
+      response.writeHead(200, { 'content-type': 'text/html' })
+      response.end(`<html><head><title>${request.url}</title></head><body><p>${'x'.repeat(300)}</p></body></html>`)
+    }, 30)
+  })
+  const baseURL = await listen(server)
+
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'http' })
+    await ctx.plugin(httpFetch)
+    await ctx.plugin(webFetchTool)
+
+    const urls = [1, 2, 3].map((n) => `${baseURL}/page-${n}`)
+    const output = await ctx.tools.execute('web_fetch_many', JSON.stringify({ urls }))
+
+    assert.ok(peak > 1, `expected concurrent fetches, peak was ${peak}`)
+    const first = output.indexOf('/page-1')
+    const second = output.indexOf('/page-2')
+    const third = output.indexOf('/page-3')
+    assert.ok(first < second && second < third, 'sections must follow input order')
+  } finally {
+    await ctx.fiber.dispose()
     await close(server)
   }
 })

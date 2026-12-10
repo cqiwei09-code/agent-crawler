@@ -4,9 +4,6 @@ import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import type { PluginRef, PresetDefinition } from '../core/preset/index.ts'
 
-/** Default preset file, relative to the process working directory. */
-export const DEFAULT_PRESET_FILE = 'src/core/preset/standard.yml'
-
 /**
  * Directory of this module: `src/app` from source, `lib/app` after build.
  *
@@ -14,6 +11,15 @@ export const DEFAULT_PRESET_FILE = 'src/core/preset/standard.yml'
  * file, so plugins can live in the same tree as the host in both modes.
  */
 const HOST_APP_DIR = fileURLToPath(new URL('.', import.meta.url))
+
+/**
+ * Default preset file.
+ *
+ * Resolved from this module rather than the working directory, so the same
+ * default works when the CLI is started from another directory.
+ */
+export const DEFAULT_PRESET_FILE = resolve(HOST_APP_DIR, '../../src/core/preset/standard.yml')
+
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

@@ -8,8 +8,8 @@ import {
   AttachmentError,
   admitEncodedImages,
   detectImage,
-} from '../src/core/attachment/index.ts'
-import { LocalAttachmentStore } from '../src/plugins/attachment-local/index.ts'
+} from '../src/plugins/attachment/index.ts'
+import { LocalAttachmentStore } from '../src/plugins/attachment/store.ts'
 
 /** A real 1x1 PNG, base64-encoded. */
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'

@@ -23,6 +23,8 @@
   错误分类。
 - [Serper 后端](docs/serper.md)：Serper Search 与 Scrape 的请求、响应映射和
   可选启用方式。
+- [模型协议适配](docs/protocols.md)：Chat Completions、Responses API 和 Gemini
+  的字段对照与适配器结构。
 - [图片附件设计](docs/attachment.md)：附件 seam、内容寻址存储、准入校验和
   `read_image` 工具；会话只存引用不存字节。
 - [Tool Memory 设计](docs/tool-memory.md)：通用工具经验沉淀插件、文件格式、
@@ -55,13 +57,19 @@ crawler "主题" --out data/runs/topic/report.md
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `LLM_PROVIDER` | 否 | `deepseek`（默认）或 `seed` |
+| `LLM_PROVIDER` | 否 | `deepseek`（默认）、`seed`、`openai-responses` 或 `gemini` |
 | `DEEPSEEK_API_KEY` | 标准 preset 下是 | DeepSeek API 密钥；用于 LLM、搜索和 `web_fetch` 主后端 |
 | `DEEPSEEK_BASE_URL` | 否 | 默认 `https://api.deepseek.com` |
 | `DEEPSEEK_MODEL` | 否 | 默认 `deepseek-flash` |
 | `SEED_API_KEY` | 使用 Seed 时是 | 火山方舟 API Key |
 | `SEED_BASE_URL` | 否 | 默认 `https://ark.cn-beijing.volces.com/api/v3` |
 | `SEED_MODEL` | 使用 Seed 时是 | Ark endpoint ID 或模型名 |
+| `OPENAI_API_KEY` | 使用 Responses 时是 | OpenAI Responses API 密钥 |
+| `OPENAI_BASE_URL` | 否 | 默认 `https://api.openai.com/v1` |
+| `OPENAI_MODEL` | 使用 Responses 时是 | 模型 id，如 `gpt-4.1` |
+| `GEMINI_API_KEY` | 使用 Gemini 时是 | Google AI 密钥 |
+| `GEMINI_BASE_URL` | 否 | 默认 `https://generativelanguage.googleapis.com` |
+| `GEMINI_MODEL` | 使用 Gemini 时是 | 模型 id，如 `gemini-2.5-flash` |
 | `PRESET_FILE` | 否 | 默认 `src/core/preset/standard.yml` |
 | `TAVILY_API_KEY` | 标准 preset 下是 | Tavily Search 与 Extract 密钥 |
 | `TAVILY_BASE_URL` | 否 | 默认 `https://api.tavily.com` |
@@ -123,6 +131,7 @@ TUI 里用 `/image <path>` 把本地图片加入下一条消息，可以直接�
 | `src/core/preset` | `ctx.presets`：按 YAML 声明挂载/卸载插件，不识别具体工具 | `packages/preset/agent-preset-registry` |
 | `src/plugins/providers` | 具体 LLM provider 插件；DeepSeek、Seed | 自写 OpenAI-compatible 适配器 |
 | `src/plugins/websearch` | 搜索能力 seam、DeepSeek/Tavily/Serper provider 和 `web_search` 工具 | 参考 DeepSeek Search、Tavily 与 Serper API |
+| `src/plugins/attachment` | 图片附件 seam、sharp 规范化、内容寻址本地存储 | 参考 DeepSeek attachment |
 | `src/plugins/web-fetch` | 抓取能力 seam、DeepSeek Fetch/Tavily Extract/Serper Scrape/HTTP provider 和 `web_fetch`/`web_fetch_many` 工具 | 参考 DeepSeek、Tavily、Serper API |
 | `src/tools` | 其余简单工具插件（`read_file`、`read_image`）；服务商调用留在插件内部 | 上游具体的工具包，不在 core |
 | `src/main.ts` | 宿主组合根：加载 Core 服务、mount preset、分发 CLI/TUI | 上游宿主/入口的组合方式 |

@@ -1,10 +1,8 @@
-import { Buffer } from 'node:buffer'
-import type { Context } from '@deepseek-ai/cordis'
-import type { ImageAttachmentRef } from '../../core/attachment/index.ts'
 import { ToolCallId } from '../../core/llm/brand.ts'
 import type { Message } from '../../core/llm/message.ts'
 import type { ContentBlock, FinishReason, TokenUsage, ToolCallBlock, ToolSchema } from '../../core/llm/types.ts'
 import type { LlmAdapter, LlmCompletion, LlmRequest } from './adapter.ts'
+import type { ImageResolver } from './image-resolver.ts'
 
 /** Configuration shared by OpenAI-compatible provider plugins. */
 export interface OpenAICompatibleOptions {
@@ -108,26 +106,6 @@ function sanitizeSurrogates(text: string): string {
   return result
 }
 
-/** Resolve one image reference to a base64 data URL. */
-export type ImageResolver = (ref: ImageAttachmentRef) => Promise<string>
-
-/**
- * Build an image resolver backed by the attachment seam.
- *
- * The seam is read lazily through reflection so a preset without attachments
- * still loads; sending an image then fails with a clear message.
- */
-export function attachmentImageResolver(ctx: Context): ImageResolver {
-  return async (ref) => {
-    const store = ctx.reflect.get('attachments') as
-      | { readImage(ref: ImageAttachmentRef): Promise<{ data: Uint8Array }> }
-      | undefined
-    if (store === undefined) throw new Error('attachments service is not mounted')
-    const stored = await store.readImage(ref)
-    return `data:${ref.mediaType};base64,${Buffer.from(stored.data).toString('base64')}`
-  }
-}
-
 /**
  * Build the content of a user or system message.
  *
@@ -138,9 +116,7 @@ async function userContent(
   content: readonly ContentBlock[],
   resolveImage: ImageResolver,
 ): Promise<string | WireContentPart[]> {
-  const images = content.filter(
-    (block): block is Extract<ContentBlock, { type: 'image' }> => block.type === 'image',
-  )
+  const images = imagesOf(content)
   const text = sanitizeSurrogates(textOf(content))
   if (images.length === 0) return text
 
@@ -150,6 +126,13 @@ async function userContent(
     parts.push({ type: 'image_url', image_url: { url: await resolveImage(image.attachment) } })
   }
   return parts
+}
+
+/** Images carried by a message's content blocks. */
+function imagesOf(content: readonly ContentBlock[]): Extract<ContentBlock, { type: 'image' }>[] {
+  return content.filter(
+    (block): block is Extract<ContentBlock, { type: 'image' }> => block.type === 'image',
+  )
 }
 
 /** Convert one protocol message to an OpenAI-compatible wire message. */
@@ -268,23 +251,26 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
     const resolveImage = this.resolveImage
     const messages: WireMessage[] = []
-    for (const message of request.messages) {
-      messages.push(await toWireMessage(message, resolveImage))
-      // OpenAI tool messages are text-only. Any image a tool returned is sent
-      // in a following user message so the model still sees it.
-      if (message.role === 'tool') {
-        const images = message.content.filter(
-          (block): block is Extract<ContentBlock, { type: 'image' }> => block.type === 'image',
-        )
-        if (images.length > 0) {
-          const parts: WireContentPart[] = [{ type: 'text', text: 'Images returned by the tool above:' }]
-          for (const image of images) {
-            parts.push({ type: 'image_url', image_url: { url: await resolveImage(image.attachment) } })
-          }
-          messages.push({ role: 'user', content: parts })
-        }
+    // OpenAI tool messages are text-only. Images a tool returned are sent in a
+    // user message after ALL tool results of the same assistant turn: an
+    // assistant `tool_calls` message must be followed directly by one tool
+    // message per call, so an image message cannot sit between them.
+    let pendingToolImages: Extract<ContentBlock, { type: 'image' }>[] = []
+    const flushToolImages = async (): Promise<void> => {
+      if (pendingToolImages.length === 0) return
+      const parts: WireContentPart[] = [{ type: 'text', text: 'Images returned by the tools above:' }]
+      for (const image of pendingToolImages) {
+        parts.push({ type: 'image_url', image_url: { url: await resolveImage(image.attachment) } })
       }
+      pendingToolImages = []
+      messages.push({ role: 'user', content: parts })
     }
+    for (const message of request.messages) {
+      if (message.role !== 'tool') await flushToolImages()
+      messages.push(await toWireMessage(message, resolveImage))
+      if (message.role === 'tool') pendingToolImages.push(...imagesOf(message.content))
+    }
+    await flushToolImages()
     const body = {
       model: request.model,
       messages,

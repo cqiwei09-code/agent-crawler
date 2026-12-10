@@ -28,6 +28,22 @@ function stringOf(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
+/**
+ * Read the page title.
+ *
+ * The API declares `title` as a string or a string array; take the first
+ * non-empty entry when it is an array so a multi-title page still names itself.
+ */
+function titleOf(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      if (typeof entry === 'string' && entry.trim() !== '') return entry
+    }
+  }
+  return ''
+}
+
 /** Read the error message Firecrawl puts in `error` or `data.metadata`. */
 function errorMessage(payload: unknown, fallback: string): string {
   if (typeof payload !== 'object' || payload === null) return fallback
@@ -67,7 +83,18 @@ export class FirecrawlFetchBackend implements FetchBackend {
           'content-type': 'application/json',
           ...(this.apiKey === undefined ? {} : { authorization: `Bearer ${this.apiKey}` }),
         },
-        body: JSON.stringify({ url: target.toString(), formats: ['markdown'] }),
+        body: JSON.stringify({
+          url: target.toString(),
+          formats: ['markdown'],
+          // Keep only the main content and block ads/cookie banners; both are
+          // the documented defaults, set explicitly so a default change cannot
+          // silently alter what we send to the model.
+          onlyMainContent: true,
+          blockAds: true,
+          // Server-side timeout below the client's 60s so the request does not
+          // keep running after we have already given up.
+          timeout: 50_000,
+        }),
         signal,
       })
     } catch (error) {
@@ -121,7 +148,7 @@ export class FirecrawlFetchBackend implements FetchBackend {
       )
     }
 
-    const title = stringOf(payload.data?.metadata?.title)
+    const title = titleOf(payload.data?.metadata?.title)
     const sourceURL = stringOf(payload.data?.metadata?.sourceURL)
 
     return {

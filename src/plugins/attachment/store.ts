@@ -1,19 +1,20 @@
 // 参考：deepseek-ai/deepseek-harness packages/attachment/attachment-local/src/{index,store}.ts
 // 版本：dsh-v0.2.2-rc.1；许可证：MIT
-// 按本项目需要复制：内容寻址的本地对象存储、引用校验与读取；未复制 sharp
-// 规范化、请求图片变体和压缩限流。
+// 按本项目需要复制：内容寻址的本地对象存储、引用校验与读取；未复制请求图片
+// 变体和压缩限流。sharp 规范化在同目录的 normalization.ts。
 
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { AttachmentError, AttachmentStore } from '../../core/attachment/index.ts'
+import { AttachmentError } from './error.ts'
+import { AttachmentStore } from './seam.ts'
 import type {
   ImageAttachmentLimits,
   ImageAttachmentRef,
   SaveImageAttachment,
   StoredImageAttachment,
-} from '../../core/attachment/index.ts'
+} from './index.ts'
 
 /** Configuration for the local attachment backend. */
 export interface Config {

@@ -1,5 +1,26 @@
 # 图片附件设计
 
+## 0. 代码位置
+
+附件能力**全部在 plugins 下**，Core 只保留消息词汇需要的引用类型：
+
+```text
+src/plugins/attachment/
+├── seam.ts            AttachmentStore 抽象类、admitEncodedImages、批量校验
+├── store.ts           LocalAttachmentStore（内容寻址本地存储）
+├── image.ts           sharp 完整解码、EXIF 感知的宽高
+├── normalization.ts   规范化（旋转、sRGB、缩放、质量阶梯）
+├── types.ts           限额、保存/读取输入类型
+├── error.ts           错误码
+├── brand.ts           AttachmentId 品牌类型
+└── index.ts           公共导出
+
+src/core/llm/types.ts  只定义 ImageBlock 和 ImageAttachmentRef 两个类型
+```
+
+这样 Core 不 import 任何 plugins，符合项目的分层约定；`ImageBlock` 作为
+消息词汇的一部分，引用类型放在 core/llm 里是必要的。
+
 参考 `deepseek-ai/deepseek-harness` 的 `packages/attachment`（版本
 `dsh-v0.2.2-rc.1`，MIT）。本项目复制了它的核心约束、sharp 规范化和本地
 内容寻址存储；未复制请求图片变体、文件附件和图片卸载。
@@ -94,6 +115,12 @@ adapter 通过 `attachmentImageResolver(ctx)` 从 `ctx.attachments` 读字节并
 **工具返回的图片**：OpenAI 的 tool 消息只接受文本，所以 adapter 把工具的文本
 作为 tool 内容发送，图片另起一条 user 消息附在后面。这是纯 adapter 层的处理，
 agent-loop 不感知。
+
+顺序必须按整轮 tool 结果聚合：同一轮里模型可能并行调用多个 `read_image`，
+而 `assistant.tool_calls` 后必须紧跟每个 call 的 tool 消息。因此 adapter 先发完
+这一轮所有 tool 消息，再补一条 user 消息，一次带上这些 tool 返回的全部图片；
+逐条 tool 结果后插 user 消息会被 DeepSeek 以
+`tool_calls must be followed by tool messages` 拒绝。
 
 ## 7. 暂不做
 

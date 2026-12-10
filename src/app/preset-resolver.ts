@@ -79,11 +79,23 @@ const modules: Record<string, ModuleLoader> = {
   'tool-read-file': async () => (
     await import('../tools/read-file.ts')
   ) as unknown as Plugin,
+  'llm-openai-responses': async () => (
+    await import('../plugins/providers/openai-responses-provider/index.ts')
+  ) as unknown as Plugin,
+  'llm-gemini': async () => (
+    await import('../plugins/providers/gemini-provider/index.ts')
+  ) as unknown as Plugin,
+  'browse-service': async () => (
+    await import('../plugins/firecrawl-browse/service.ts')
+  ) as unknown as Plugin,
+  'tool-browse-interact': async () => (
+    await import('../plugins/firecrawl-browse/tool.ts')
+  ) as unknown as Plugin,
   'tool-read-image': async () => (
     await import('../tools/read-image.ts')
   ) as unknown as Plugin,
   'attachment-local': async () => {
-    const { LocalAttachmentStore } = await import('../plugins/attachment-local/index.ts')
+    const { LocalAttachmentStore } = await import('../plugins/attachment/store.ts')
     return LocalAttachmentStore
   },
 }
