@@ -16,7 +16,7 @@ function asObject(args: unknown): Record<string, unknown> {
 }
 
 /** Per-result summary cap; full page text comes from web_fetch. */
-const SUMMARY_LIMIT = 260
+const SUMMARY_LIMIT = 200
 
 /** Default number of search leads returned per call. */
 const DEFAULT_COUNT = 6

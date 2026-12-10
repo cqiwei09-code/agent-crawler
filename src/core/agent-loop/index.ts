@@ -72,12 +72,12 @@ export interface AgentConversation {
 const MAX_ROUNDS = 24
 
 /** Number of recent assistant/tool rounds whose full tool results remain uncompressed. */
-const FULL_TOOL_ROUNDS = 2
+const FULL_TOOL_ROUNDS = 1
 
 /** Tool results older than FULL_TOOL_ROUNDS and longer than this are folded in the request projection. */
-const STALE_TOOL_THRESHOLD = 600
-const STALE_TOOL_HEAD = 400
-const STALE_TOOL_TAIL = 150
+const STALE_TOOL_THRESHOLD = 420
+const STALE_TOOL_HEAD = 260
+const STALE_TOOL_TAIL = 100
 
 /** Read-only tools whose exact duplicate calls within one turn can be short-circuited. */
 const IDEMPOTENT_TOOLS = new Set(['web_search', 'web_fetch', 'web_fetch_many', 'read_file'])
@@ -398,7 +398,13 @@ export class AgentLoop extends Service {
         return { call, content, isError, preview }
       }))
 
-      for (const { call, content, isError, preview } of outcomes) {
+      const nearLimit = options.maxRounds !== undefined && round >= Math.max(5, maxRounds - 2) && round < maxRounds
+      for (let i = 0; i < outcomes.length; i++) {
+        const { call, isError, preview } = outcomes[i]!
+        const rawContent = outcomes[i]!.content
+        const content = nearLimit && i === outcomes.length - 1
+          ? [...rawContent, { type: 'text' as const, text: `\n[提示：当前第 ${round}/${maxRounds} 轮，如已拿到核心证据请下一轮直接给出最终答案]` }]
+          : rawContent
         session.append('tool/call', {
           turn,
           step: round,

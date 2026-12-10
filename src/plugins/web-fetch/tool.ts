@@ -9,8 +9,8 @@ export const inject = ['tools', 'webFetch']
 
 const MIN_MAX_CHARS = 500
 const MAX_MAX_CHARS = 20_000
-const SINGLE_DEFAULT_MAX_CHARS = 3500
-const BATCH_DEFAULT_MAX_CHARS = 2000
+const SINGLE_DEFAULT_MAX_CHARS = 2800
+const BATCH_DEFAULT_MAX_CHARS = 1500
 const MAX_BATCH_URLS = 10
 
 /** Pages fetched at once by `web_fetch_many`. */

@@ -380,14 +380,14 @@ test('projectMessagesForLlm folds stale tool outputs and drops initial images fr
   const r2 = projectMessagesForLlm(messages, 2)
   assert.equal(r2[0]?.content.some((b) => b.type === 'image'), true)
 
-  // Round 3 drops the initial image, folds round 1's long tool result, and keeps rounds 2 & 3 intact.
+  // Round 3 drops the initial image, folds rounds 1 & 2 long tool results, and keeps latest round (3) intact.
   const r3 = projectMessagesForLlm(messages, 3)
   assert.equal(r3[0]?.content.some((b) => b.type === 'image'), false)
   const t1 = r3[2]?.content[0]
   const t2 = r3[4]?.content[0]
   const t3 = r3[6]?.content[0]
-  assert.ok(t1?.type === 'text' && t1.text.includes('历史工具输出已折叠') && t1.text.length < 700)
-  assert.ok(t2?.type === 'text' && t2.text.length === 2_000)
+  assert.ok(t1?.type === 'text' && t1.text.includes('历史工具输出已折叠') && t1.text.length < 500)
+  assert.ok(t2?.type === 'text' && t2.text.includes('历史工具输出已折叠') && t2.text.length < 500)
   assert.ok(t3?.type === 'text' && t3.text.length === 2_000)
 })
 
