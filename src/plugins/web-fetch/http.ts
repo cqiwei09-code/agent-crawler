@@ -68,12 +68,16 @@ function htmlToText(html: string): { title: string; text: string; published: str
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, ' ')
 
-  const withBreaks = withoutNoise
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|section|article|li|ul|ol|h[1-6]|tr|pre|blockquote|table)>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
+  const toPlain = (fragment: string): string => normalizeText(decodeEntities(
+    fragment
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|section|article|li|ul|ol|h[1-6]|tr|pre|blockquote|table)>/gi, '\n')
+      .replace(/<[^>]+>/g, ' '),
+  ))
 
-  const text = normalizeText(decodeEntities(withBreaks))
+  const withoutChrome = withoutNoise.replace(/<(nav|header|footer|aside)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+  const stripped = toPlain(withoutChrome)
+  const text = stripped.length >= 150 ? stripped : toPlain(withoutNoise)
   const withMeta = published !== undefined && !text.includes(published)
     ? `Published: ${published}\n\n${text}`
     : text
