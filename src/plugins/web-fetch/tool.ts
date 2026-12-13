@@ -10,7 +10,7 @@ export const inject = ['tools', 'webFetch']
 const MIN_MAX_CHARS = 500
 const MAX_MAX_CHARS = 20_000
 const SINGLE_DEFAULT_MAX_CHARS = 2800
-const BATCH_DEFAULT_MAX_CHARS = 1500
+const BATCH_DEFAULT_MAX_CHARS = 2500
 const MAX_BATCH_URLS = 10
 
 /** Pages fetched at once by `web_fetch_many`. */
@@ -192,6 +192,41 @@ function formatFetchResult(
  * The preceding line is usually the title or label attached to a repeated
  * field, so a single filter can count matches without returning whole pages.
  */
+/**
+ * Strip identical boilerplate lines (nav menus, headers, footers) that repeat
+ * across at least 60% (and >= 3) of pages fetched in one `web_fetch_many` batch.
+ * Unique lines (list items, dates, page numbers) are always preserved.
+ */
+export function stripBatchBoilerplate(pages: readonly string[]): string[] {
+  if (pages.length < 3) return [...pages]
+  const threshold = Math.max(3, Math.ceil(pages.length * 0.6))
+  const counts = new Map<string, number>()
+  for (const page of pages) {
+    const unique = new Set<string>()
+    for (const raw of page.split('\n')) {
+      const line = raw.trim()
+      if (line.length > 0) unique.add(line)
+    }
+    for (const line of unique) {
+      counts.set(line, (counts.get(line) ?? 0) + 1)
+    }
+  }
+  const shared = new Set<string>()
+  for (const [line, count] of counts) {
+    if (count >= threshold) shared.add(line)
+  }
+  if (shared.size === 0) return [...pages]
+  return pages.map((page) => {
+    const kept = page
+      .split('\n')
+      .filter((raw) => !shared.has(raw.trim()))
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+    return kept.length >= 80 ? kept : page
+  })
+}
+
 function filterLines(content: string, needle: string): { text: string; matches: number } {
   const target = needle.toLowerCase()
   const lines = content.split('\n')
@@ -310,14 +345,14 @@ export function apply(ctx: Context): void {
       // Fetch a bounded number of pages at once. Ten sequential pages at
       // ~1s each is ten seconds of waiting; three at a time keeps the request
       // rate modest while cutting wall time roughly by the batch width.
-      const results = await mapWithConcurrency(rawUrls, BATCH_CONCURRENCY, async (rawUrl) => {
+      const fetched = await mapWithConcurrency(rawUrls, BATCH_CONCURRENCY, async (rawUrl) => {
         signal?.throwIfAborted()
 
         let url: URL
         try {
           url = normalizeUrl(rawUrl)
         } catch (error) {
-          return { section: `URL: ${String(rawUrl)}\nERROR: ${(error as Error).message}`, matches: 0 }
+          return { ok: false as const, section: `URL: ${String(rawUrl)}\nERROR: ${(error as Error).message}` }
         }
 
         const header = [`URL: ${url.toString()}`]
@@ -333,26 +368,43 @@ export function apply(ctx: Context): void {
           if (result.pagination?.next !== undefined) header.push(`Next page: ${result.pagination.next}`)
           if (result.pagination?.last !== undefined) header.push(`Last page: ${result.pagination.last}`)
 
-          let content = cleanContent(result.content)
-          let matches = 0
-          if (filter !== '') {
-            const filtered = filterLines(content, filter)
-            matches = filtered.matches
-            header.push(`Matches: ${filtered.matches}`)
-            content = filtered.text || '(no matching lines)'
-          }
-          header.push('', clip(content, maxChars))
-          return { section: header.join('\n'), matches }
+          return { ok: true as const, header, content: cleanContent(result.content) }
         } catch (error) {
           header.push(`ERROR: ${(error as Error).message}`)
-          return { section: header.join('\n'), matches: 0 }
+          return { ok: false as const, section: header.join('\n') }
         }
       })
 
-      // Output stays in input order even though fetches ran concurrently.
-      for (const result of results) {
-        totalMatches += result.matches
-        sections.push(result.section)
+      const okIndices: number[] = []
+      const okContents: string[] = []
+      for (let i = 0; i < fetched.length; i++) {
+        const item = fetched[i]!
+        if (item.ok) {
+          okIndices.push(i)
+          okContents.push(item.content)
+        }
+      }
+      const deduped = filter === '' ? stripBatchBoilerplate(okContents) : okContents
+      const dedupedByIndex = new Map<number, string>()
+      for (let i = 0; i < okIndices.length; i++) {
+        dedupedByIndex.set(okIndices[i]!, deduped[i]!)
+      }
+
+      for (let i = 0; i < fetched.length; i++) {
+        const item = fetched[i]!
+        if (!item.ok) {
+          sections.push(item.section)
+          continue
+        }
+        let content = dedupedByIndex.get(i) ?? item.content
+        if (filter !== '') {
+          const filtered = filterLines(content, filter)
+          totalMatches += filtered.matches
+          item.header.push(`Matches: ${filtered.matches}`)
+          content = filtered.text || '(no matching lines)'
+        }
+        item.header.push('', clip(content, maxChars))
+        sections.push(item.header.join('\n'))
       }
 
       if (filter !== '') sections.push(`Total matches: ${totalMatches}`)

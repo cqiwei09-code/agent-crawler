@@ -70,6 +70,7 @@ function htmlToText(html: string): { title: string; text: string; published: str
 
   const withBreaks = withoutNoise
     .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(td|th)>/gi, ' | ')
     .replace(/<\/(p|div|section|article|li|ul|ol|h[1-6]|tr|pre|blockquote|table)>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
 
