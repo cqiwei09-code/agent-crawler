@@ -52,8 +52,6 @@ plugins:
       provider: deepseek
       fallbacks:
         - tavily
-        - serper
-        - firecrawl
 
   - id: web-fetch-deepseek
     name: web-fetch-deepseek
