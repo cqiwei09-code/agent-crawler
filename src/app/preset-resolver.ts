@@ -91,6 +91,9 @@ const modules: Record<string, ModuleLoader> = {
   'tool-browse-interact': async () => (
     await import('../plugins/firecrawl-browse/tool.ts')
   ) as unknown as Plugin,
+  'tool-subagent': async () => (
+    await import('../plugins/subagent/tool.ts')
+  ) as unknown as Plugin,
   'tool-read-image': async () => (
     await import('../tools/read-image.ts')
   ) as unknown as Plugin,

@@ -19,6 +19,7 @@ export interface RunTopicOptions {
 /** Progress hooks for a one-shot run; progress stays on stderr while ledger records sources. */
 export function cliProgress(ledger?: RunLedger): RunOptions {
   return {
+    compactHistory: true,
     onUsage: (usage) => {
       ledger?.recordUsage(usage)
     },
@@ -29,6 +30,16 @@ export function cliProgress(ledger?: RunLedger): RunOptions {
     onToolResult: (name, result, callId) => {
       ledger?.recordToolResult(name, result, callId)
       process.stderr.write(`[tool] got ${result.length} chars\n`)
+    },
+    onSubagentTool: {
+      onCall: (subtask, name, args, callId) => {
+        ledger?.recordToolCall(name, args, `${subtask}:${callId}`)
+        process.stderr.write(`[subagent ${subtask}] ${name} ${args.slice(0, 160)}\n`)
+      },
+      onResult: (subtask, name, result, callId) => {
+        ledger?.recordToolResult(name, result, `${subtask}:${callId}`)
+        process.stderr.write(`[subagent ${subtask}] got ${result.length} chars\n`)
+      },
     },
   }
 }

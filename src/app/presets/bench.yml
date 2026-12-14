@@ -89,6 +89,9 @@ plugins:
   - id: tool-web-fetch
     name: tool-web-fetch
 
+  - id: tool-subagent
+    name: tool-subagent
+
   - id: tool-read-image
     name: tool-read-image
 
