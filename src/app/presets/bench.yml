@@ -54,7 +54,6 @@ plugins:
         - tavily
         - serper
         - firecrawl
-        - http
 
   - id: web-fetch-deepseek
     name: web-fetch-deepseek
