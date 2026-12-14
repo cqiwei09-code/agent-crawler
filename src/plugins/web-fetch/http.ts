@@ -317,7 +317,7 @@ export class HttpFetchBackend implements FetchBackend {
   async fetch(request: FetchRequest): Promise<FetchResult> {
     const url = parseFetchUrl(request.url)
 
-    const timeout = AbortSignal.timeout(8_000)
+    const timeout = AbortSignal.timeout(12_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response

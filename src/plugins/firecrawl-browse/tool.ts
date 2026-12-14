@@ -108,7 +108,7 @@ export function apply(ctx: Context): void {
       required: ['actions'],
       additionalProperties: false,
     },
-    async execute(rawArgs) {
+    async execute(rawArgs, signal) {
       if (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs)) {
         throw new Error('arguments must be an object')
       }
@@ -120,7 +120,10 @@ export function apply(ctx: Context): void {
       if (browse === undefined) throw new Error('browse service is not mounted')
 
       const session = existing === undefined
-        ? await browse.open({ ...(profile === undefined ? {} : { profile }) })
+        ? await browse.open({
+            ...(profile === undefined ? {} : { profile }),
+            ...(signal === undefined ? {} : { signal }),
+          })
         : { id: existing }
 
       const lines: string[] = []
@@ -133,12 +136,12 @@ export function apply(ctx: Context): void {
       lines.push(`Session: ${session.id}`)
 
       for (const [index, action] of actions.entries()) {
-        const result = await browse.run(session.id, action)
+        const result = await browse.run(session.id, action, signal)
         lines.push(formatResult(index, action, result.output))
       }
 
       if (args['close'] === true) {
-        await browse.close(session.id)
+        await browse.close(session.id, signal)
         lines.push('Session closed; profile saved.')
       }
       return lines.join('\n\n')

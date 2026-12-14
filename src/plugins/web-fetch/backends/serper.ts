@@ -63,7 +63,7 @@ export class SerperFetchBackend implements FetchBackend {
     const target = parseFetchUrl(request.url)
 
     const url = this.baseURL.replace(/\/+$/, '')
-    const timeout = AbortSignal.timeout(8_000)
+    const timeout = AbortSignal.timeout(30_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response
@@ -96,7 +96,7 @@ export class SerperFetchBackend implements FetchBackend {
       throw new FetchError(
         `Serper scrape ${status}: ${errorMessage(parsed, text.slice(0, 1_000) || response.statusText)}`,
         status,
-        status === 408 || status === 429 || status >= 500,
+        status !== 401 && status !== 402,
       )
     }
 

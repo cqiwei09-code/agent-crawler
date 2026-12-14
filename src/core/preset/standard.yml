@@ -87,11 +87,16 @@ plugins:
   - id: tool-web-fetch
     name: tool-web-fetch
 
+  # Firecrawl /v2/interact cloud browser returns 403 from mainland China IPs;
+  # disabled by default to save tool-schema tokens and avoid guaranteed-403 calls.
+  # Flip disabled to false when running from a supported region.
   - id: browse-service
     name: browse-service
+    disabled: true
 
   - id: tool-browse-interact
     name: tool-browse-interact
+    disabled: true
 
   - id: tool-read-image
     name: tool-read-image

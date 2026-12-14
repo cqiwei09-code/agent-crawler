@@ -72,7 +72,7 @@ export class FirecrawlFetchBackend implements FetchBackend {
     const target = parseFetchUrl(request.url)
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/v2/scrape`
-    const timeout = AbortSignal.timeout(8_000)
+    const timeout = AbortSignal.timeout(60_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response
@@ -93,7 +93,7 @@ export class FirecrawlFetchBackend implements FetchBackend {
           blockAds: true,
           // Server-side timeout below the client's 60s so the request does not
           // keep running after we have already given up.
-          timeout: 7_000,
+          timeout: 50_000,
         }),
         signal,
       })
@@ -116,7 +116,7 @@ export class FirecrawlFetchBackend implements FetchBackend {
       throw new FetchError(
         `Firecrawl scrape ${status}: ${errorMessage(parsed, text.slice(0, 1_000) || response.statusText)}`,
         status,
-        status === 408 || status === 429 || status >= 500,
+        status !== 401 && status !== 402,
       )
     }
 
@@ -135,7 +135,16 @@ export class FirecrawlFetchBackend implements FetchBackend {
       throw new FetchError(
         `Firecrawl scrape failed: ${errorMessage(payload, 'unknown error')}`,
         response.status,
-        false,
+        true,
+      )
+    }
+
+    const targetStatus = payload.data?.metadata?.statusCode
+    if (typeof targetStatus === 'number' && targetStatus >= 400) {
+      throw new FetchError(
+        `Firecrawl target returned HTTP ${targetStatus}: ${target.toString()}`,
+        targetStatus,
+        true,
       )
     }
 

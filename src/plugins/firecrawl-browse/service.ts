@@ -83,7 +83,7 @@ export class BrowseService extends Service {
   }
 
   /** Open one browser session, optionally reusing a saved profile. */
-  async open(options: { profile?: string; ttl?: number } = {}): Promise<BrowseSession> {
+  async open(options: { profile?: string; ttl?: number; signal?: AbortSignal } = {}): Promise<BrowseSession> {
     if (this.apiKey === undefined) throw new BrowseError('FIRECRAWL_API_KEY is not set', undefined, false)
 
     const body: Record<string, unknown> = {}
@@ -92,7 +92,7 @@ export class BrowseService extends Service {
       body['profile'] = { name: options.profile, saveChanges: true }
     }
 
-    const payload = await this.request<CreateResponse>('POST', '/v2/interact', body)
+    const payload = await this.request<CreateResponse>('POST', '/v2/interact', body, options.signal)
     const id = stringOf(payload.id)
     if (id === '') throw new BrowseError('interact returned no session id', undefined, true)
 
@@ -108,32 +108,32 @@ export class BrowseService extends Service {
   }
 
   /** Run one action and return its model-facing output. */
-  async run(sessionId: string, action: BrowseAction): Promise<ActionResult> {
+  async run(sessionId: string, action: BrowseAction, signal?: AbortSignal): Promise<ActionResult> {
     if (!this.sessions.has(sessionId)) {
       throw new BrowseError(`browse session not open: ${sessionId}`, undefined, false)
     }
 
     switch (action.type) {
       case 'goto': {
-        const payload = await this.execute(sessionId, `await page.goto(${JSON.stringify(action.url)}, { waitUntil: 'domcontentloaded' });\nconsole.log(await page.title());`)
-        return { action: 'goto', output: payload, isError: false }
+        const res = await this.execute(sessionId, `await page.goto(${JSON.stringify(action.url)}, { waitUntil: 'domcontentloaded' });\nconsole.log(await page.title());`, 'node', undefined, signal)
+        return { action: 'goto', output: res.output, isError: res.isError }
       }
       case 'text': {
-        const payload = await this.execute(sessionId, 'console.log(await page.innerText("body"))')
-        return { action: 'text', output: payload, isError: false }
+        const res = await this.execute(sessionId, 'console.log(await page.innerText("body"))', 'node', undefined, signal)
+        return { action: 'text', output: res.output, isError: res.isError }
       }
       case 'code': {
-        const payload = await this.execute(sessionId, action.code, action.language ?? 'node', action.timeout)
-        return { action: 'code', output: payload, isError: false }
+        const res = await this.execute(sessionId, action.code, action.language ?? 'node', action.timeout, signal)
+        return { action: 'code', output: res.output, isError: res.isError }
       }
     }
   }
 
   /** Close one session so its profile changes are saved. */
-  async close(sessionId: string): Promise<void> {
+  async close(sessionId: string, signal?: AbortSignal): Promise<void> {
     if (!this.sessions.has(sessionId)) return
     try {
-      await this.request('DELETE', `/v2/interact/${encodeURIComponent(sessionId)}`)
+      await this.request('DELETE', `/v2/interact/${encodeURIComponent(sessionId)}`, undefined, signal)
     } finally {
       this.sessions.delete(sessionId)
     }
@@ -150,27 +150,34 @@ export class BrowseService extends Service {
     code: string,
     language: 'node' | 'python' = 'node',
     timeout?: number,
-  ): Promise<string> {
+    signal?: AbortSignal,
+  ): Promise<{ output: string; isError: boolean }> {
     const body: Record<string, unknown> = { code, language }
     if (timeout !== undefined) body['timeout'] = timeout
     const payload = await this.request<ExecuteResponse>(
       'POST',
       `/v2/interact/${encodeURIComponent(sessionId)}/execute`,
       body,
+      signal,
     )
 
-    if (typeof payload.error === 'string' && payload.error.length > 0) return `ERROR: ${payload.error}`
-    if (payload.killed === true) return 'ERROR: execution timed out'
+    if (typeof payload.error === 'string' && payload.error.length > 0) {
+      return { output: `ERROR: ${payload.error}`, isError: true }
+    }
+    if (payload.killed === true) {
+      return { output: 'ERROR: execution timed out', isError: true }
+    }
     const stdout = stringOf(payload.stdout) || stringOf(payload.result)
     const stderr = stringOf(payload.stderr)
     const output = [stdout, stderr === '' ? '' : `STDERR: ${stderr}`].filter(Boolean).join('\n')
-    return output === '' ? '(no output)' : output
+    return { output: output === '' ? '(no output)' : output, isError: false }
   }
 
   /** Send one request and decode JSON, mapping failures to BrowseError. */
-  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, callerSignal?: AbortSignal): Promise<T> {
     const url = `${this.baseURL}${path}`
     const timeout = AbortSignal.timeout(120_000)
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
 
     let response: Response
     try {
@@ -181,10 +188,10 @@ export class BrowseService extends Service {
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: timeout,
+        signal,
       })
     } catch (error) {
-      if (timeout.aborted) throw new BrowseError(`browse request timed out: ${url}`, undefined, true)
+      if (signal.aborted) throw new BrowseError(`browse request timed out or aborted: ${url}`, undefined, true)
       throw new BrowseError(`browse request failed: ${(error as Error).message}`, undefined, true)
     }
 
@@ -217,8 +224,13 @@ export function apply(ctx: Context, config: Config = {}): void {
   const apiKey = config.apiKey ?? (envKey === '' ? undefined : envKey)
   const baseURL = config.baseURL ?? process.env['FIRECRAWL_BASE_URL']?.trim()
   // The Service constructor registers `ctx.browse` on this fiber.
-  void new BrowseService(ctx, {
+  const service = new BrowseService(ctx, {
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(baseURL === undefined ? {} : { baseURL }),
   })
+  ctx.effect(() => () => {
+    for (const id of service.list()) {
+      void service.close(id).catch(() => {})
+    }
+  }, 'browse:cleanup')
 }

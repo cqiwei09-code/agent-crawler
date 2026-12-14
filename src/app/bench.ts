@@ -393,7 +393,8 @@ export async function runBenchMain(bench: BenchOptions): Promise<number> {
       model,
     })
     await ctx.plugin(PresetRegistry)
-    const rawPreset = await loadPresetFile(BENCH_PRESET_FILE)
+    // BENCH_PRESET_FILE is the default; BENCH_PRESET_PATH overrides it for testing.
+    const rawPreset = await loadPresetFile(process.env['BENCH_PRESET_PATH']?.trim() || BENCH_PRESET_FILE)
     const preset = adaptBenchPreset(rawPreset)
     await ctx.presets.mount(preset, resolvePresetPlugin)
 

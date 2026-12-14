@@ -1005,7 +1005,7 @@ test('web_fetch maps Firecrawl scrape requests and content', async () => {
       formats: ['markdown'],
       onlyMainContent: true,
       blockAds: true,
-      timeout: 7_000,
+      timeout: 50_000,
     })
     assert.match(output, /URL: https:\/\/example\.com\/final/)
     assert.match(output, /Title: Firecrawl 页面/)

@@ -1,7 +1,8 @@
 # Harness Bench 接入
 
-`harness-bench` 是课程评测平台：Runner 在本机启动 Agent，每题一次，提交答案、
-轨迹和产物，平台判分。
+评测平台：<https://bench.ainami.tech:3072>（文档页 `#docs`）。
+
+Runner 在本机启动 Agent，每题一次，提交答案、轨迹和产物，平台判分。
 
 ## 1. 调用协议
 
@@ -13,113 +14,164 @@ Runner 用固定 6 个参数启动 Agent，名字和顺序不可变：
 
 | 参数 | 含义 |
 | --- | --- |
-| `--baseurl` | 本题模型服务地址，向它的 `/chat/completions` 发 POST |
-| `--key` | 本题临时凭据，`Authorization: Bearer <key>` |
+| `--baseurl` | 本题模型地址，向它的 `/chat/completions` 发 POST。网关始终返回完整 JSON，客户端用非流式解析 |
+| `--key` | 本题临时凭据，请求头 `Authorization: Bearer <key>`。输出、日志和轨迹中都要移除 |
 | `prompt` | 固定子命令，后接一个字符串，原样保留空格、引号、换行和附件链接 |
 
-Runner 在每题的独立临时目录启动 Agent，Agent 结束后读取结果。
+程序必须能直接启动，不能要求调用方额外传入脚本路径、模型名或交互选项。
 
-## 2. 输出格式
+## 2. 代理与证书（最容易踩的坑）
 
-标准输出里用一对标记包住一个 JSON 对象：
+> 请让 HTTP 客户端及子进程继承带认证的 `HTTP_PROXY`、`HTTPS_PROXY` 和临时
+> CA 配置。仅通过代理完成一次平台模型调用并返回合规输出后，才能通过启动
+> 预检。代理无法检查未经过它的直连。
+
+Runner 启动 Agent 时会注入：
+
+```sh
+HTTP_PROXY=http://runner:<token>@127.0.0.1:<port>
+HTTPS_PROXY=同上
+NODE_EXTRA_CA_CERTS=<临时的 ca-bundle.pem>
+NODE_USE_ENV_PROXY=1
+```
+
+Runner 跑的是 **MITM 代理**：解密所有 HTTPS 流量检查，用临时 CA 重新签发。
+所以：
+
+- Node 必须信任 `NODE_EXTRA_CA_CERTS`（Node 24 默认支持）；
+- Node 的 `fetch` 必须走代理（`NODE_USE_ENV_PROXY=1` 或 `--use-env-proxy`）；
+- **单次请求超时要短于代理断开的时限**，否则代理先掐断连接，Node 报的是
+  `无法验证 HTTPS 连接` 而不是超时。当前各后端统一 8 秒。
+
+## 3. 禁止事项
+
+> 检测到**第三方大模型请求**时终止本题 Agent 和受管理的子进程，不交卷。
+> **搜索和网页抓取可以正常使用。**
+
+- 只能调用 `--baseurl` 指定的模型；
+- `web_search` / `web_fetch` 的外部 API 是允许的；
+- 但 bench preset 里不应把某个搜索/抓取后端配成会调用模型 API 的地址
+  （例如把 `api.deepseek.com` 当成抓取后端时，要确认它不会被判为模型请求）。
+
+## 4. 输出格式
+
+标准输出用一对标记包住一个 JSON 对象：
 
 ```text
 [DEBUG] 任意日志
 <hb_result>
-{
-  "answer": "最终答案",
-  "outputs": [{"path": "answer.txt", "content": "文件简介"}],
-  "trace": "/abs/path/trace.jsonl"
-}
+{"answer": "42", "outputs": [], "trace": "/abs/path/trace.jsonl"}
 </hb_result>
 ```
 
 | 字段 | 要求 |
 | --- | --- |
-| `answer` | 字符串 |
+| `answer` | 字符串，至少一个非空白字符 |
 | `outputs` | 文件对象数组，无文件填 `[]` |
-| `trace` | 本机轨迹文件的**绝对路径** |
-
-标记外可以打日志；每题只能有一组标记；退出码 0 表示成功。
-
-## 3. 轨迹文件
-
-`.jsonl`，每行一个对象：
-
-```json
-{"seq":0,"turn":1,"time":1788048000000,"role":"user","content":"..."}
-{"seq":1,"turn":1,"time":1788048000040,"role":"assistant","content":""}
-{"seq":2,"turn":1,"time":1788048000050,"end_time":1788048000090,"role":"tool","name":"web_search","arguments":{"query":"..."},"result":"..."}
-{"seq":3,"turn":1,"time":1788048000120,"role":"assistant","content":"42"}
-```
+| `trace` | 本机轨迹文件的**绝对路径**，扩展名 `.jsonl` |
 
 规则：
 
-- `seq` 从 0 连续编号；
-- `turn` 从 1 开始，首轮前的系统提示用 0；
-- `time`（及可选 `end_time >= time`）是 Unix 毫秒；
-- `role` 只能是 `system` / `user` / `context` / `assistant` / `tool`；
-- 每次 `tool` 调用在同一条记录里必填非空 `name`、对象 `arguments`、字符串 `result`（缺 `result` 会被本地 `ValidateTrace` 判为 `output_error`）；
-- 附件只保留编号，**不要写带 `?ticket=` 签名的链接**。
+- 标记外的日志被忽略；
+- **每题只能有一组标记**；缺少标记或只输出纯 JSON 判为 `output_error`；
+- 退出码 0 表示成功；
+- 失败时把原因写 stderr 并以非零状态码退出。
 
-## 4. 我们的实现
+## 5. 轨迹文件
 
-### 4.1 入口与环境变量
+UTF-8，每行一个完整对象：
 
-`src/main.ts` 先尝试加载当前工作目录 `.env`，再回退加载仓库根目录 `.env`（不覆盖已有环境变量），因此 Runner 在临时目录启动 `crawler` 时仍能读取仓库配置的搜索/抓取凭据。`src/app/cli.ts` 识别 bench 参数并分发到 `runBenchMain`。
-
-### 4.2 组装与自适应 Preset
-
-`src/app/bench.ts` 的 `runBenchMain` 构建宿主并挂载 `src/app/presets/bench.yml`：
-
-```text
-LlmService
-deepseek provider  ← 用 Runner 给的 baseURL 和 key（带 429/5xx 瞬态重试）
-SystemPrompt / SessionStore / ToolRegistry / AgentLoop / AgentService
-PresetRegistry ← adaptBenchPreset(src/app/presets/bench.yml)
+```json
+{"seq": 0, "turn": 1, "time": 1788048000000, "role": "user", "content": "..."}
+{"seq": 1, "turn": 1, "time": 1788048000040, "role": "assistant", "content": ""}
+{"seq": 2, "turn": 1, "time": 1788048000050, "role": "tool", "name": "write_file", "arguments": {"path": "answer.txt", "text": "42"}, "result": "写入成功"}
+{"seq": 3, "turn": 1, "time": 1788048000120, "role": "assistant", "content": "42"}
 ```
 
-`adaptBenchPreset` 会根据环境变量自动裁剪未配置密钥的后端：
+约束：
 
-- 仓库 `.env` 配有 `TAVILY_API_KEY` / `SERPER_API_KEY` / `FIRECRAWL_API_KEY` / `DEEPSEEK_API_KEY` 时，完整启用 `web_search`（多源并行去重）与 `web_fetch` 多级回退链；
-- 无密钥环境下自动跳过需密钥的后端，退化为直连 `http` 抓取并关闭空的 `web_search`，保证测试与零配置环境稳定运行。
+- `seq` 从 0 连续编号；`turn` 从 1 开始，首轮前的系统提示用 0；
+- `time` 为 Unix 毫秒；
+- role 只能是 `system` / `user` / `context` / `assistant` / `tool`；
+- 每次 tool 调用在同一条记录里填 `name`、对象 `arguments`、`result`，可选 `end_time`；
+- 至少一条记录；空行、相对路径、内嵌数组、任一行格式错误都会 `output_error`；
+- 附件只保留编号，**不要写带签名的链接**。
 
-### 4.3 模型名推断
+注意：客户端轨迹只用于 Runner 校验，**正式轨迹由平台模型网关采集**。
 
-优先级：`BENCH_MODEL` 环境变量 > `inferBenchModel(bench.key)`（从临时凭据 base64url 载荷 `model:<run>:<ws>:<uid>:<exp>:<model>` 解出实际模型名，如 `deepseek-v4.1-flash`）> 默认 `deepseek-flash`。
+## 6. 产物提交
 
-### 4.4 多模态与文件附件
+`outputs[].path` 填绝对路径或相对启动目录的路径；`content` 填非空文字简介
+（不用粘贴全文或 Base64）。文件缺失、不可读或简介为空会校验失败。
 
-Runner 注入的附件地址形如：
+## 7. 大小限制
 
-```text
-https://bench.ainami.tech:3071/assets/<run>/<ws>/0?ticket=<signed>
-```
+| 项 | 上限 |
+| --- | --- |
+| 答案 | 1 MiB |
+| 轨迹文件 / 转换后的轨迹数组 | 各 4 MiB |
+| 文件数 / 原始大小合计 | 100 个 / 12 MiB |
+| stdout（含日志和标记）/ 提交请求 | 各 24 MiB |
 
-注意两点：
-
-1. URL 路径（`/0`）没有 `.png`/`.jpg` 扩展名；
-2. `ticket` 自单题启动起约有 **240 秒**有效期（运行期内可直接下载，事后手工重放才会返回 `403`）。
-
-`src/app/bench-attachments.ts` 的 `preparePrompt`：
-
-- 下载后先用 `detectImage`（`sharp` 字节级解码）识别真实图片格式，经 `ctx.attachments.saveImageValidated` 规范化落盘并随首条用户消息作为多模态图片发送（同时保留提示词中的普通网页参考链接供 `web_fetch` 访问）；
-- 非图片附件按 `Content-Type` 推断扩展名写入任务工作目录，提示词内注明相对文件名供 `read_file` 读取；
-- 全链路用 `scrubSignedUrls` 擦除所有 `?ticket=` 签名参数，避免泄露到 `trace.jsonl`。
-
-### 4.5 并发轨迹配对、超时收束与抗网关抖动
-
-- **并发工具轨迹**：同一轮并行调用多个工具时，`AgentLoop` 透传 `callId`，`runBench` 按 `callId` 配对 `onToolCall` / `onToolResult` 并预置 `result: ''` 与 `end_time`，防止前序工具缺 `result` 触发 `output_error`。
-- **软超时与轮数收束**：设置 `maxRounds: 40`、`SOFT_DEADLINE_MS: 140_000` 和 `synthesizeOnLimit: true`。到达轮数或 140 秒软预算时（早于平台 180 秒硬超时），追加一次 `toolChoice: 'none'` 收束请求，基于已收集证据直接生成最终答案。
-- **瞬态重试**：`OpenAICompatibleAdapter` 对 `408/429/500/502/503/504` 及瞬态网络错误最多自动重试 3 次。
-
-## 5. 跑分与调试命令
+## 8. Runner 命令
 
 ```sh
-pnpm build             # 修改代码后必须重新编译（全局 crawler 软链指向 lib/main.js）
-harness-bench run --data-id websearch-bench@v1 -- crawler
-harness-bench run --data-id websearch-bench@v1 --rerun -- crawler
-harness-bench run --resume <run_id>
+harness-bench login <url>                                  # 登录，绑定设备
+harness-bench logout                                       # 退出并解绑
+harness-bench list                                         # 查看可提交的榜单
+harness-bench run --data-id <bench@version> -- <Agent>     # 首次跑分
+harness-bench run --resume <run_id> -- <Agent>             # 中断续跑
+harness-bench run --data-id <bench@version> --rerun -- <Agent>  # 重新刷榜
+harness-bench update                                       # 更新 Runner
+harness-bench --version                                    # 查看版本
 ```
 
-**调试注意事项**：Runner 从 Agent 的 `stdout` 读取 `<hb_result>`；调试日志务必只写 `stderr`，切勿用重定向 `stdout` 的包装脚本。
+要点：
+
+- `--resume` **必须用同名 Agent**（文件名与开跑时一致，目录可换）；
+- 每账号只能绑定一台设备；
+- 自动化运行可设 `HARNESS_BENCH_ALLOW_INSPECTION=1`（不会传给 Agent）；
+- `HARNESS_BENCH_HOME` 指定 Runner 缓存目录。
+
+## 9. 判分状态与用量标记
+
+| 状态 | 含义 |
+| --- | --- |
+| 运行中 | 还有题目待提交 |
+| 评判中 | 已交齐，等待判分；异常时后台自动重试 |
+| 平台评判失败 | 重试已用完，需把 run_id 给管理员 |
+| 已发布 | 可查看名次 |
+
+用量标记（不影响排名）：
+
+- 整轮从未调用平台模型 → 整条记录标红；
+- 执行成功的题目中有题未调用模型或消耗为零 → 整条记录标红；
+- 已调用但用量不完整 → 橙色提示。
+
+## 10. 我们的实现
+
+| 文件 | 职责 |
+| --- | --- |
+| `src/app/cli.ts` | 识别 `--baseurl` / `--key` / `prompt` |
+| `src/app/bench.ts` | 组装最小宿主、跑题、写 trace 和 timing、输出 `<hb_result>` |
+| `src/app/bench-attachments.ts` | 提取并下载 prompt 里的附件，剥离签名链接 |
+| `src/app/presets/bench.yml` | bench 专用插件组合 |
+
+关键参数（`src/app/bench.ts`）：
+
+```ts
+const SOFT_DEADLINE_MS = 115_000   // 软截止，留余量给 180s 硬超时
+const BENCH_MAX_ROUNDS = 11        // 每题最大工具轮数
+const TRACE_RESULT_MAX_CHARS = 1_200
+```
+
+模型名从 Runner 的临时 key 里解出（`inferBenchModel`），可用 `BENCH_MODEL` 覆盖。
+
+## 11. 调试注意事项
+
+- **不要重定向 stdout 的 wrapper**：Runner 从 stdout 读 `<hb_result>`，重定向会让
+  它收到空输出并报 `output_error`，而程序本身可能是好的；
+- 日志一律写 stderr；
+- 每题耗时和 token 会追加到 `.agent-crawler/bench-history.jsonl`，便于复盘；
+- 排查网络问题时可以临时包一层记录出站域名，但**改完要还原**，不要留下
+  会破坏 stdout 的 wrapper。
