@@ -168,9 +168,6 @@ export function adaptBenchPreset(
   const plugins: PluginRef[] = preset.plugins.map((entry) => {
     if (entry.disabled === true) return entry
 
-    if (entry.name === 'web-fetch-http' && activeFetch.size > 1) {
-      return { ...entry, disabled: true }
-    }
     if (entry.name in SEARCH_BACKEND_BY_PLUGIN || entry.name in FETCH_BACKEND_BY_PLUGIN) {
       return hasKey(entry) ? entry : { ...entry, disabled: true }
     }
@@ -198,9 +195,9 @@ export function adaptBenchPreset(
     if (entry.name === 'web-fetch-service') {
       const cfg = isRecord(entry.config) ? entry.config : {}
       const rawFallbacks = Array.isArray(cfg['fallbacks']) ? cfg['fallbacks'] : []
-      const configured = [cfg['provider'], ...rawFallbacks]
+      const preferred = [cfg['provider'], ...rawFallbacks, ...activeFetch]
         .filter((item): item is string => typeof item === 'string' && activeFetch.has(item))
-      const unique = configured.length > 0 ? [...new Set(configured)] : [...activeFetch]
+      const unique = [...new Set(preferred)]
       return {
         ...entry,
         config: {
