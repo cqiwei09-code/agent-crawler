@@ -52,9 +52,9 @@ plugins:
       provider: deepseek
       fallbacks:
         - tavily
-        - http
         - serper
         - firecrawl
+        - http
 
   - id: web-fetch-deepseek
     name: web-fetch-deepseek
@@ -75,7 +75,7 @@ plugins:
     name: web-fetch-serper
     config:
       apiKeyEnv: SERPER_API_KEY
-      baseURLEnv: SERPER_BASE_URL
+      baseURLEnv: SERPER_SCRAPE_BASE_URL
 
   - id: web-fetch-firecrawl
     name: web-fetch-firecrawl

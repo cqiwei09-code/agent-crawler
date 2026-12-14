@@ -103,7 +103,7 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   assert.equal(searchInFull?.disabled, undefined)
   assert.deepEqual(fetchSvcInFull?.config, {
     provider: 'deepseek',
-    fallbacks: ['tavily', 'http', 'serper'],
+    fallbacks: ['tavily', 'serper', 'http'],
   })
 })
 
