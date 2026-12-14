@@ -39,7 +39,7 @@ export class DeepSeekFetchBackend implements FetchBackend {
     const target = parseFetchUrl(request.url)
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/v1/tools/fetch`
-    const timeout = AbortSignal.timeout(12_000)
+    const timeout = AbortSignal.timeout(8_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response

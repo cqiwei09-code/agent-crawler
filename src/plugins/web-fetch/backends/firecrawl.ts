@@ -72,7 +72,7 @@ export class FirecrawlFetchBackend implements FetchBackend {
     const target = parseFetchUrl(request.url)
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/v2/scrape`
-    const timeout = AbortSignal.timeout(60_000)
+    const timeout = AbortSignal.timeout(8_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response
@@ -93,7 +93,7 @@ export class FirecrawlFetchBackend implements FetchBackend {
           blockAds: true,
           // Server-side timeout below the client's 60s so the request does not
           // keep running after we have already given up.
-          timeout: 50_000,
+          timeout: 7_000,
         }),
         signal,
       })

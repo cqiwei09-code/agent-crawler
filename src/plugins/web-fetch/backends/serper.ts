@@ -63,7 +63,7 @@ export class SerperFetchBackend implements FetchBackend {
     const target = parseFetchUrl(request.url)
 
     const url = this.baseURL.replace(/\/+$/, '')
-    const timeout = AbortSignal.timeout(30_000)
+    const timeout = AbortSignal.timeout(8_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response
