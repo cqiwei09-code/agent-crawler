@@ -71,12 +71,14 @@ plugins:
 
   - id: web-fetch-serper
     name: web-fetch-serper
+    disabled: true
     config:
       apiKeyEnv: SERPER_API_KEY
       baseURLEnv: SERPER_SCRAPE_BASE_URL
 
   - id: web-fetch-firecrawl
     name: web-fetch-firecrawl
+    disabled: true
     config:
       apiKeyEnv: FIRECRAWL_API_KEY
       baseURLEnv: FIRECRAWL_BASE_URL
