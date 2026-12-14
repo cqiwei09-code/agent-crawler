@@ -168,6 +168,9 @@ export function adaptBenchPreset(
   const plugins: PluginRef[] = preset.plugins.map((entry) => {
     if (entry.disabled === true) return entry
 
+    if (entry.name === 'web-fetch-http' && activeFetch.size > 1) {
+      return { ...entry, disabled: true }
+    }
     if (entry.name in SEARCH_BACKEND_BY_PLUGIN || entry.name in FETCH_BACKEND_BY_PLUGIN) {
       return hasKey(entry) ? entry : { ...entry, disabled: true }
     }
