@@ -25,7 +25,7 @@ plugins:
     name: web-search-service
     config:
       provider: tavily
-      fallback: serper
+      fallback: deepseek
       strategy: cascade
 
   - id: web-search-tavily
@@ -36,6 +36,7 @@ plugins:
 
   - id: web-search-serper
     name: web-search-serper
+    disabled: true
     config:
       apiKeyEnv: SERPER_API_KEY
       baseURLEnv: SERPER_BASE_URL
