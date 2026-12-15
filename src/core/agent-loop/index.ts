@@ -116,6 +116,186 @@ const HOST_BLOCK_LIMIT = 2
 /** Consecutive unproductive rounds before injecting a pivot interrupt or pruning a subagent. */
 const STALL_ROUND_LIMIT = 2
 
+/** Round interval for the periodic advisor check (independent of stall signals). */
+const ADVISOR_INTERVAL = 4
+
+/**
+ * System prompt for the stall advisor.
+ *
+ * When the main loop is stuck, a small isolated LLM call reads the recent
+ * state and suggests a concrete next step instead of injecting a fixed text.
+ */
+const STALL_ADVISOR_PROMPT = `你是研究监控代理，独立复核主代理当前的检索进展。
+根据提供的「当前进展摘要」，判断是否存在方向重复、证据不足或遗漏，并给出 1～3 条具体的下一步建议（不超过 120 字），例如：
+- 换什么信息源（官方 API、媒体报道、百科、归档）
+- 换什么检索词或视角
+- 是否可以直接基于已有证据作答
+只输出建议本身，不要解释。`
+
+/**
+ * Ask an isolated advisor for a concrete next step after a stall.
+ *
+ * Runs a one-shot, tool-free completion so it cannot recurse into the loop.
+ * Returns undefined when the call fails; callers fall back to a generic notice.
+ */
+async function requestStallAdvice(
+  llm: { complete: (request: any) => Promise<{ message: { content: readonly ContentBlock[] } }> },
+  route: { provider: string; model: string },
+  summary: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  try {
+    const result = await llm.complete({
+      provider: route.provider,
+      model: route.model,
+      messages: [
+        createSystemMessage(STALL_ADVISOR_PROMPT),
+        createUserMessage({
+          content: [{ type: 'text', text: summary }],
+          source: { kind: 'user' },
+        }),
+      ],
+      ...(signal === undefined ? {} : { signal }),
+    })
+    const text = result.message.content
+      .filter((block: ContentBlock): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+      .map((block: Extract<ContentBlock, { type: 'text' }>) => block.text)
+      .join('')
+      .trim()
+    return text.length > 0 ? text : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Build a compact progress summary for the stall advisor. */
+function stallSummary(
+  round: number,
+  question: string,
+  recentQueries: readonly string[],
+  outcomes: readonly { call: { name: string }; preview: string }[],
+): string {
+  const lines: string[] = [`任务：${question}`, `已进行 ${round} 轮检索。`]
+  if (recentQueries.length > 0) {
+    lines.push(`最近的搜索词：${recentQueries.slice(-5).join(' | ')}`)
+  }
+  const recent = outcomes.slice(-3).map((outcome) => {
+    const snippet = outcome.preview.replace(/\s+/g, ' ').slice(0, 120)
+    return `- ${outcome.call.name}: ${snippet}`
+  })
+  if (recent.length > 0) lines.push(`最近结果：\n${recent.join('\n')}`)
+  return lines.join('\n')
+}
+
+/**
+ * Split text into comparison tokens: Latin/number words plus Han bigrams.
+ *
+ * Chinese has no word boundaries, so a whole CJK sentence would otherwise be
+ * one token and near-duplicate queries would never match.
+ */
+function tokenize(text: string): string[] {
+  const tokens: string[] = []
+  for (const match of text.toLowerCase().matchAll(/[\p{Script=Han}]+|[a-z0-9]+/gu)) {
+    const chunk = match[0]
+    if (/^\p{Script=Han}+$/u.test(chunk)) {
+      if (chunk.length === 1) {
+        tokens.push(chunk)
+        continue
+      }
+      for (let i = 0; i < chunk.length - 1; i++) tokens.push(chunk.slice(i, i + 2))
+    } else {
+      tokens.push(chunk)
+    }
+  }
+  return tokens
+}
+
+/**
+ * Whether two search queries are near-duplicates.
+ *
+ * Compares term sets: a query that only reshuffles or lightly edits the same
+ * words is the same search again, not a new angle.
+ */
+function queriesAreSimilar(left: string, right: string): boolean {
+  const a = new Set(tokenize(left))
+  const b = new Set(tokenize(right))
+  if (a.size === 0 || b.size === 0) return false
+  let shared = 0
+  for (const term of a) if (b.has(term)) shared++
+  return shared / (a.size + b.size - shared) >= 0.35
+}
+
+/** Read the `query` argument of one tool call. */
+function queryOf(argumentsJson: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(argumentsJson)
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    const query = (parsed as Record<string, unknown>)['query']
+    return typeof query === 'string' ? query : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Read the host of the `url` argument of one tool call. */
+function hostOf(argumentsJson: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(argumentsJson)
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    const url = (parsed as Record<string, unknown>)['url']
+    if (typeof url !== 'string') return undefined
+    return new URL(url).hostname
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Extract the Summary lines from `web_search` output.
+ *
+ * The summary text is what actually carries the evidence; two searches that
+ * return different URLs but the same summaries have found nothing new.
+ */
+export function extractSearchSummaries(text: string): string[] {
+  const summaries: string[] = []
+  const pattern = /^\s*Summary:\s*(.+)$/gm
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text)) !== null) {
+    const value = match[1]?.trim() ?? ''
+    if (value.length > 0) summaries.push(value)
+  }
+  return summaries
+}
+
+/**
+ * Whether a batch of search summaries overlaps heavily with what was seen.
+ *
+ * Splits each summary into word/CJK-run tokens and measures how many are new.
+ * A batch that adds almost nothing new is the same content again, even if the
+ * URLs differ.
+ */
+function summariesAddNothingNew(summaries: readonly string[], seen: Set<string>): boolean {
+  if (summaries.length === 0) return true
+  let total = 0
+  let fresh = 0
+  for (const summary of summaries) {
+    for (const term of tokenize(summary)) {
+      total++
+      if (!seen.has(term)) fresh++
+    }
+  }
+  if (total === 0) return true
+  // Less than 15% new tokens means the result set is effectively a repeat.
+  return fresh / total < 0.15
+}
+
+/** Record the summary tokens of one search result batch. */
+function recordSummaryTokens(summaries: readonly string[], seen: Set<string>): void {
+  for (const summary of summaries) {
+    for (const term of tokenize(summary)) seen.add(term)
+  }
+}
+
 /** Extract snippet URLs (`URL: https://...`) from `web_search` tool output. */
 export function extractSearchUrls(text: string): string[] {
   const urls: string[] = []
@@ -279,7 +459,12 @@ export class AgentLoop extends Service {
     route: AgentRoute,
     openOptions: { systemPromptOverride?: string; excludeTools?: readonly string[] } = {},
   ): AgentConversation {
-    const systemPrompt = openOptions.systemPromptOverride ?? this.ctx.systemPrompt.render()
+    const basePrompt = openOptions.systemPromptOverride ?? this.ctx.systemPrompt.render()
+    // Models have no clock of their own; give every agent (main and subagent)
+    // today's date so "as of <date>" questions can be reasoned about.
+    const now = new Date()
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    const systemPrompt = `${basePrompt}\n\n当前日期：${today}。`
     const excluded = openOptions.excludeTools?.length ? new Set(openOptions.excludeTools) : undefined
     const tools = excluded === undefined
       ? this.ctx.tools.schemas()
@@ -384,6 +569,11 @@ export class AgentLoop extends Service {
     const seenCalls = new Set<string>()
     const blockedHosts = new Map<string, number>()
     const seenSearchUrls = new Set<string>()
+    // Stall signals: repeated queries, repeated hosts, repeated summary content,
+    // and rounds that returned no substantial content.
+    const recentQueries: string[] = []
+    const hostHits = new Map<string, number>()
+    const seenSummaryTokens = new Set<string>()
     let stallStreak = 0
     const maxRounds = options.maxRounds ?? MAX_ROUNDS
     for (let round = 1; round <= maxRounds; round++) {
@@ -475,42 +665,90 @@ export class AgentLoop extends Service {
         return { call, content, isError, preview }
       }))
 
-      // Evaluate search/fetch progress for stall detection ("打断，换角度思考" / "子代理没用的就掐掉").
+      // Detect "banging on the same wall": repeated queries, repeated hosts,
+      // or rounds that yielded no substantial page content. A round only counts
+      // as progress when it brings a genuinely new angle or real content.
       let madeProgress = false
+      let repeatedAngle = false
       for (const outcome of outcomes) {
         const dup = outcome.preview.startsWith('[已在本轮执行过')
         const blocked = outcome.call.name === 'web_fetch' && BLOCKED_FETCH_PATTERN.test(outcome.preview)
         if (outcome.isError || dup || blocked) continue
+
         if (outcome.call.name === 'web_search') {
-          const urls = extractSearchUrls(outcome.preview)
-          let fresh = 0
-          for (const u of urls) {
-            if (!seenSearchUrls.has(u)) {
-              seenSearchUrls.add(u)
-              fresh++
+          const query = queryOf(outcome.call.arguments)
+          if (query !== undefined) {
+            const window = recentQueries.slice(-6)
+            if (window.some((prior) => queriesAreSimilar(prior, query))) {
+              repeatedAngle = true
+            } else {
+              recentQueries.push(query)
             }
           }
-          if (urls.length > 0 && (fresh >= 2 || fresh / urls.length >= 0.3 || (seenSearchUrls.size === fresh && fresh >= 1))) {
-            madeProgress = true
+          const urls = extractSearchUrls(outcome.preview)
+          for (const u of urls) seenSearchUrls.add(u)
+          const summaries = extractSearchSummaries(outcome.preview)
+          // Content-based progress: a search only counts when its summaries add
+          // genuinely new tokens. Different URLs with the same summaries are
+          // the same result set again.
+          const addsNewContent = !summariesAddNothingNew(summaries, seenSummaryTokens)
+          recordSummaryTokens(summaries, seenSummaryTokens)
+          if (!repeatedAngle && urls.length > 0 && addsNewContent) madeProgress = true
+        } else if (outcome.call.name === 'web_fetch' || outcome.call.name === 'web_fetch_many') {
+          const host = hostOf(outcome.call.arguments)
+          if (host !== undefined) {
+            const hits = (hostHits.get(host) ?? 0) + 1
+            hostHits.set(host, hits)
+            // Third+ fetch of the same host in one turn is the same wall again.
+            if (hits >= 3) repeatedAngle = true
           }
+          if (outcome.preview.trim().length >= 80) madeProgress = true
         } else if (outcome.preview.trim().length >= 80) {
           madeProgress = true
         }
       }
-      stallStreak = madeProgress ? 0 : stallStreak + 1
+      stallStreak = madeProgress && !repeatedAngle ? 0 : stallStreak + 1
       const hitStall = stallStreak >= STALL_ROUND_LIMIT
       const shouldPruneSubagent = hitStall && options.abortOnStall === true
       const shouldInjectPivot = hitStall && options.abortOnStall !== true && round < maxRounds
       if (shouldInjectPivot) stallStreak = 0
 
       const nearLimit = options.maxRounds !== undefined && round >= Math.max(5, maxRounds - 2) && round < maxRounds
+      // Mid-way checkpoint: at half the round budget, nudge the model to either
+      // converge or change strategy. Pure round-count check, no query matching,
+      // so it cannot misfire on a legitimate multi-step search.
+      const halfway = options.maxRounds !== undefined && round === Math.ceil(maxRounds / 2) && !shouldInjectPivot
+      // Ask an isolated advisor model for a concrete next step:
+      // - on a stall (repeated queries/hosts or no new summary content), and
+      // - periodically, independent of the heuristic signals, so a search that
+      //   keeps returning different pages but no useful evidence still gets a
+      //   fresh perspective. Subagents skip this: their supervisor prunes them.
+      const periodicAdvisor = options.isSubagent !== true
+        && round > 1
+        && round < maxRounds
+        && round % ADVISOR_INTERVAL === 0
+      const askAdvisor = options.isSubagent !== true && (shouldInjectPivot || periodicAdvisor)
+      let advisorAdvice: string | undefined
+      if (askAdvisor) {
+        advisorAdvice = await requestStallAdvice(
+          this.ctx.llm,
+          route,
+          stallSummary(round, question, recentQueries, outcomes),
+          options.signal,
+        )
+      }
       for (let i = 0; i < outcomes.length; i++) {
         const { call, isError, preview } = outcomes[i]!
         const rawContent = outcomes[i]!.content
         const notices: string[] = []
         if (i === outcomes.length - 1) {
           if (shouldInjectPivot) {
-            notices.push('\n[监控打断：连续 2 轮检索未获得新的一手证据或被目标站拦截。请立即停止在原方向重复检索，换角度思考：1) 改搜权威媒体报道、行业/学术转载、GitHub 开源归档或百科词条；2) 换用英文/别名/机构全称检索；3) 若核心数据已由多条独立索引摘要交叉确认，请直接整理作答并如实说明无法直连的页面。]')
+            const advice = advisorAdvice ?? '换信息源类型（媒体报道/百科/归档）、换检索视角（别名/英文名/机构全称），或基于已有证据直接作答。'
+            notices.push(`\n[监控打断：你已连续多轮在同一方向重复检索，没有获得新的有效证据。监控建议：${advice}]`)
+          } else if (periodicAdvisor && advisorAdvice !== undefined) {
+            notices.push(`\n[监控巡检（第 ${round} 轮）：以下是当前进展的独立复核建议，请评估是否需要调整方向——${advisorAdvice}]`)
+          } else if (halfway) {
+            notices.push(`\n[提示：当前第 ${round}/${maxRounds} 轮。若已拿到核心证据，请直接作答；若仍在反复搜索同一方向，请换个思路，或对多个独立子问题使用 research_subtasks 并行查证。]`)
           } else if (nearLimit) {
             notices.push(`\n[提示：当前第 ${round}/${maxRounds} 轮，如已拿到核心证据请下一轮直接给出最终答案]`)
           }

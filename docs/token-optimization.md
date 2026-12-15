@@ -60,5 +60,5 @@
 - **会话内去重与反爬域名熔断**（`src/core/agent-loop/index.ts`）：完全相同的只读工具调用 0ms 短路；同一域名连续 2 次触发 401/403/反爬校验后熔断并提示改用 `site:` 搜索。
 - **TUI 实时 Token 与缓存看板**（`src/app/tui.ts`）：底部状态栏接入 `onUsage` 实时展示 `tokens`、`cache` 命中率与 `rounds`。
 - **批量抓取跨页模板去噪与表格列保留**（`src/plugins/web-fetch/tool.ts`、`http.ts`）：`web_fetch_many` 在同批 >=3 页时自动剥离 >=60% 页面共有的导航栏/页脚行；HTML `<td>/<th>` 转换为 ` | ` 保持多列表格对齐。
-- **搜索过程卡壳监控与动态换角度打断**（`src/core/agent-loop/index.ts`）：连续 2 轮抓取受阻或搜索无新增 URL 时自动注入 `[监控打断：...换角度思考]` 指令，引导模型改查权威媒体、开源归档或交叉摘要，避免单方向空转。
-- **受控并行研究子代理与上下文提纯**（`src/plugins/subagent/tool.ts`）：对包含 >=2 个独立目标的复杂任务并行派生隔离 `Session` 子代理（上限 3 轮、限时止损、连续 2 轮无进展 `abortOnStall` 自动掐断、禁递归），原始网页随子会话销毁，仅向主上下文注入高密度提纯证据与 URL，并通过 `AsyncLocalStorage` 完整汇总全链路 Token 与来源记录。
+- **通用研究监控与独立复核建议**（`src/core/agent-loop/index.ts`）：用内容级信号（相似查询、搜索摘要新增词元占比、同域名抓取次数、抓取受阻）判断是否卡壳，连续 2 轮无新证据时注入 `[监控打断]` 并调用独立无工具监控代理给出下一步建议；主代理每 4 轮还会收到一次 `[监控巡检]` 独立复核建议，避免只换 URL 不换思路的空转。
+- **受控并行研究子代理与上下文提纯**（`src/plugins/subagent/tool.ts`）：需要并行查证独立目标或独立复核结论时调用 `research_subtasks` 派生隔离 `Session` 子代理（上限 3 轮、限时止损、连续 2 轮无进展 `abortOnStall` 自动掐断、禁递归），原始网页随子会话销毁，仅向主上下文注入高密度提纯证据与 URL，并通过 `AsyncLocalStorage` 完整汇总全链路 Token 与来源记录。

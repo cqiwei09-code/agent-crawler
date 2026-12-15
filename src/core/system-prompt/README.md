@@ -11,7 +11,8 @@
 ## 对外接口
 
 - `SYSTEM_PROMPT`：爬虫研究提示词。
-- `ctx.systemPrompt.render()`：返回该提示词。
+- `ctx.systemPrompt.render()`：返回该提示词；Agent Loop 会在系统提示末尾追加
+  `当前日期：YYYY-MM-DD`（主代理和子代理都有），让模型具备时间锚点。
 
 ## 依赖关系
 

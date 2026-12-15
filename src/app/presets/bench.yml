@@ -5,9 +5,9 @@
 #   index cards crisp while roughly halving vision token cost.
 # - Search uses `cascade` (tavily -> serper -> deepseek) so high-quality leads
 #   return immediately without waiting for the slowest backend.
-# - Fetch uses a fast 3-tier chain (deepseek -> tavily -> http) instead of a
-#   5-backend sequential chain. `adaptBenchPreset` skips any backend whose key
-#   is unset so zero-key test runs still fall back cleanly to `http`.
+# - Fetch uses a fast 3-tier chain (deepseek -> tavily -> http). firecrawl and
+#   serper scrape hang behind the bench MITM proxy, so they are disabled here
+#   only; standard.yml keeps them enabled for daily use and the Douyin flow.
 
 id: bench
 
@@ -49,11 +49,12 @@ plugins:
   - id: web-fetch-service
     name: web-fetch-service
     config:
+      # firecrawl and serper scrape hang behind the bench MITM proxy, so the
+      # chain stops at deepseek/tavily/http. Both plugins stay declared below
+      # (disabled only here); standard.yml keeps them enabled for daily use.
       provider: deepseek
       fallbacks:
         - tavily
-        - firecrawl
-        - serper
         - http
 
   - id: web-fetch-deepseek
@@ -73,12 +74,14 @@ plugins:
 
   - id: web-fetch-serper
     name: web-fetch-serper
+    disabled: true
     config:
       apiKeyEnv: SERPER_API_KEY
       baseURLEnv: SERPER_SCRAPE_BASE_URL
 
   - id: web-fetch-firecrawl
     name: web-fetch-firecrawl
+    disabled: true
     config:
       apiKeyEnv: FIRECRAWL_API_KEY
       baseURLEnv: FIRECRAWL_BASE_URL

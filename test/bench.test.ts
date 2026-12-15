@@ -103,9 +103,11 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   assert.equal(searchInFull?.disabled, undefined)
   // All keyed backends stay enabled; firecrawl is absent only because this
   // test env has no FIRECRAWL_API_KEY.
+  // serper scrape and firecrawl are disabled in bench.yml (they hang behind
+  // the bench proxy); standard.yml keeps them enabled for daily use.
   assert.deepEqual(fetchSvcInFull?.config, {
     provider: 'deepseek',
-    fallbacks: ['tavily', 'serper', 'http'],
+    fallbacks: ['tavily', 'http'],
   })
 })
 

@@ -84,6 +84,38 @@ test('agent loop sends the tool result back to the model', async () => {
   }
 })
 
+test('agent loop injects the current date into the system prompt', async () => {
+  const ctx = new Context()
+  try {
+    await ctx.plugin(LlmService)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(AgentLoop)
+    await ctx.plugin(AgentService, { provider: 'mock', model: 'mock-model' })
+
+    let systemText = ''
+    ctx.llm.registerAdapter({
+      provider: 'mock',
+      async complete(request) {
+        const system = request.messages.find((message) => message.role === 'system')
+        systemText = system ? textOf(system) : ''
+        return {
+          content: [{ type: 'text', text: 'ok' }],
+          finishReason: { kind: 'stop' },
+        }
+      },
+    })
+
+    await ctx.agent.run('今天几号', {})
+    const now = new Date()
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    assert.match(systemText, new RegExp(`当前日期：${today}`))
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
 test('agent conversation keeps history across questions', async () => {
   const ctx = new Context()
   try {

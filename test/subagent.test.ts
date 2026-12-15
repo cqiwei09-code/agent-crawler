@@ -93,7 +93,7 @@ test('AgentLoop stall monitor injects a pivot interrupt after 2 consecutive unpr
     assert.equal(seenToolOutputs.length, 2)
     assert.doesNotMatch(seenToolOutputs[0]!, /监控打断/)
     assert.match(seenToolOutputs[1]!, /监控打断/)
-    assert.match(seenToolOutputs[1]!, /换角度思考/)
+    assert.match(seenToolOutputs[1]!, /监控打断/)
   } finally {
     await ctx.fiber.dispose()
   }
@@ -128,7 +128,8 @@ test('AgentLoop abortOnStall prunes unproductive subagent after 2 rounds without
       },
     })
 
-    // Round 1 discovers 1 new URL (progress = true); Round 2 & Round 3 return 0 new URLs -> stallStreak hits 2 at Round 3!
+    // Content-based progress: round 1 adds new summary tokens (progress);
+    // rounds 2-3 add nothing -> stallStreak hits 2 at round 3.
     const answer = await ctx.agent.run('死胡同子任务', {
       maxRounds: 6,
       abortOnStall: true,
@@ -140,7 +141,7 @@ test('AgentLoop abortOnStall prunes unproductive subagent after 2 rounds without
 
     assert.equal(answer, '止损收束摘要')
     assert.equal(stallAbortedAt, 3)
-    // Only 3 tool rounds + 1 synthesis call = 4 LLM calls (rounds 4, 5, 6 were pruned!).
+    // 3 tool rounds + 1 synthesis call = 4 LLM calls (rounds 4-6 were pruned).
     assert.equal(llmCalls, 4)
   } finally {
     await ctx.fiber.dispose()
@@ -243,6 +244,118 @@ test('research_subtasks runs isolated parallel subagents, blocks recursion, bubb
     // Usage bubbled from parent (130 + 190 = 320) + 2 subagents (2 * (100 + 115) = 430) = 750 total tokens!
     assert.equal(totalBubbledTokens, 750)
     assert.equal(subagentToolsLogged.length, 2)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('AgentLoop asks an isolated advisor on stall and injects its advice', async () => {
+  const advisorPrompts: string[] = []
+  const seenToolOutputs: string[] = []
+  let llmCalls = 0
+
+  const ctx = await createTestHost(async ({ messages }) => {
+    llmCalls++
+    const last = messages[messages.length - 1]
+    // The advisor call is tool-free and starts with the advisor system prompt.
+    const isAdvisor = messages.some((m) => m.role === 'system'
+      && m.content.some((b) => b.type === 'text' && b.text.includes('研究监控代理')))
+    if (isAdvisor) {
+      advisorPrompts.push(last?.content.map((b) => (b.type === 'text' ? b.text : '')).join('') ?? '')
+      return { content: [{ type: 'text', text: '试试站点的公开 JSON 接口' }] }
+    }
+    if (last?.role === 'tool') {
+      seenToolOutputs.push(last.content.map((b) => (b.type === 'text' ? b.text : '')).join(''))
+    }
+    if (llmCalls <= 2) {
+      return {
+        content: [{
+          type: 'tool-call',
+          id: ToolCallId(`c${llmCalls}`),
+          name: 'web_fetch',
+          arguments: JSON.stringify({ url: `https://blocked.example/${llmCalls}` }),
+        }],
+      }
+    }
+    return { content: [{ type: 'text', text: '已按建议完成核查' }] }
+  })
+
+  try {
+    ctx.tools.register({
+      name: 'web_fetch',
+      description: 'mock fetch',
+      parameters: { type: 'object' },
+      async execute() {
+        throw new Error('HTTP 403 Forbidden')
+      },
+    })
+
+    const answer = await ctx.agent.run('查一下被 403 拦截的信息', { maxRounds: 6 })
+    assert.equal(answer, '已按建议完成核查')
+    assert.equal(advisorPrompts.length, 1)
+    assert.match(advisorPrompts[0]!, /已进行 \d+ 轮检索/)
+    assert.match(seenToolOutputs[1]!, /监控建议：试试站点的公开 JSON 接口/)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('AgentLoop asks the advisor periodically every 4 rounds even without a stall', async () => {
+  const advisorPrompts: string[] = []
+  const seenToolOutputs: string[] = []
+  let llmCalls = 0
+
+  const ctx = await createTestHost(async ({ messages }) => {
+    const last = messages[messages.length - 1]
+    const isAdvisor = messages.some((m) => m.role === 'system'
+      && m.content.some((b) => b.type === 'text' && b.text.includes('研究监控代理')))
+    if (isAdvisor) {
+      advisorPrompts.push(last?.content.map((b) => (b.type === 'text' ? b.text : '')).join('') ?? '')
+      return { content: [{ type: 'text', text: '尝试官方公开接口' }] }
+    }
+    if (last?.role === 'tool') {
+      seenToolOutputs.push(last.content.map((b) => (b.type === 'text' ? b.text : '')).join(''))
+    }
+    llmCalls++
+    if (llmCalls <= 4) {
+      const queries = ['alpha report', 'beta archive', 'gamma dataset', 'delta paper']
+      return {
+        content: [{
+          type: 'tool-call',
+          id: ToolCallId(`c${llmCalls}`),
+          name: 'web_search',
+          arguments: JSON.stringify({ query: queries[llmCalls - 1] }),
+        }],
+      }
+    }
+    return { content: [{ type: 'text', text: '完成' }] }
+  })
+
+  try {
+    ctx.tools.register({
+      name: 'web_search',
+      description: 'mock search',
+      parameters: { type: 'object' },
+      async execute(raw) {
+        const { query } = raw as { query: string }
+        // Distinct summaries each round so the stall heuristic sees progress.
+        const summaries: Record<string, string> = {
+          'alpha report': 'annual report details for alpha project findings',
+          'beta archive': 'historical archive notes about beta timeline records',
+          'gamma dataset': 'statistical dataset tables from gamma survey results',
+          'delta paper': 'peer reviewed paper conclusions on delta measurements',
+        }
+        return `1. Result ${query}\n   URL: https://example.org/${encodeURIComponent(query)}\n   Summary: ${summaries[query] ?? query}`
+      },
+    })
+
+    const answer = await ctx.agent.run('查一个需要多轮检索的问题', { maxRounds: 6 })
+    assert.equal(answer, '完成')
+    assert.equal(advisorPrompts.length, 1)
+    assert.match(advisorPrompts[0]!, /查一个需要多轮检索的问题/)
+    assert.match(seenToolOutputs[3]!, /监控巡检（第 4 轮）/)
+    assert.match(seenToolOutputs[3]!, /尝试官方公开接口/)
+    assert.doesNotMatch(seenToolOutputs[2]!, /监控巡检/)
   } finally {
     await ctx.fiber.dispose()
   }
