@@ -108,7 +108,7 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   // test env has no FIRECRAWL_API_KEY.
   assert.deepEqual(fetchSvcInFull?.config, {
     provider: 'deepseek',
-    fallbacks: ['tavily', 'http', 'serper'],
+    fallbacks: ['tavily', 'http'],
   })
 })
 
