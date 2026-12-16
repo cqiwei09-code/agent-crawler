@@ -5,9 +5,11 @@
 #   index cards crisp while roughly halving vision token cost.
 # - Search uses `cascade` (tavily -> serper -> deepseek) so high-quality leads
 #   return immediately without waiting for the slowest backend.
-# - Fetch tries the fastest useful backends first:
-#   deepseek (fast fail) -> firecrawl (handles Zhihu API) -> tavily -> http
-#   -> serper (slow scrape stays last).
+# - Fetch goes through scraping APIs only: firecrawl (returns the Zhihu member
+#   API) -> tavily -> serper. The http backend stays disabled here because a
+#   direct agent -> target TLS session cannot be verified by the runner, and
+#   the deepseek backends stay disabled because their base URL is
+#   api.deepseek.com (docs/bench.md §3). standard.yml keeps both.
 
 id: bench
 
@@ -42,6 +44,9 @@ plugins:
 
   - id: web-search-deepseek
     name: web-search-deepseek
+    # Disabled under bench only: DEEPSEEK_BASE_URL is api.deepseek.com, and the
+    # runner terminates the task when it sees a third-party model request.
+    disabled: true
     config:
       apiKeyEnv: DEEPSEEK_API_KEY
       baseURLEnv: DEEPSEEK_BASE_URL
@@ -49,15 +54,15 @@ plugins:
   - id: web-fetch-service
     name: web-fetch-service
     config:
-      provider: deepseek
+      provider: firecrawl
       fallbacks:
-        - firecrawl
         - tavily
-        - http
         - serper
 
   - id: web-fetch-deepseek
     name: web-fetch-deepseek
+    # Disabled under bench only — see web-search-deepseek above.
+    disabled: true
     config:
       apiKeyEnv: DEEPSEEK_API_KEY
       baseURLEnv: DEEPSEEK_BASE_URL
@@ -70,6 +75,10 @@ plugins:
 
   - id: web-fetch-http
     name: web-fetch-http
+    # Disabled under bench only: it opens a direct agent -> target connection
+    # outside the scraping APIs, which adds an unverifiable network path to
+    # every fetch. The scraping backends cover the same pages.
+    disabled: true
 
   - id: web-fetch-serper
     name: web-fetch-serper
@@ -93,6 +102,19 @@ plugins:
 
   - id: tool-web-fetch
     name: tool-web-fetch
+    config:
+      # Unreachable from the bench host. Dialing one makes the runner's MITM
+      # proxy fail its TLS handshake, which it reports as "无法验证 HTTPS 连接"
+      # and terminates the task, so refuse them before any connection.
+      blockedHosts:
+        - r.jina.ai
+        - s.jina.ai
+        - web.archive.org
+        - archive.org
+        - wikipedia.org
+        - duckduckgo.com
+        - google.com
+        - bing.com
 
   - id: tool-subagent
     name: tool-subagent

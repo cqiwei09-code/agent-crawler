@@ -7,6 +7,15 @@ export const name = 'tool-web-fetch'
 /** The tool needs the registry and the fetch capability seam. */
 export const inject = ['tools', 'webFetch']
 
+/** Configuration accepted by the web-fetch tool plugin. */
+export interface Config {
+  /**
+   * Hosts this tool must refuse before dialing (exact match, or a dot-suffix
+   * match for `example.com` -> `www.example.com`). Empty means no restriction.
+   */
+  blockedHosts?: string[]
+}
+
 const MIN_MAX_CHARS = 500
 const MAX_MAX_CHARS = 20_000
 const SINGLE_DEFAULT_MAX_CHARS = 2800
@@ -47,8 +56,18 @@ function asObject(args: unknown): Record<string, unknown> {
   return args as Record<string, unknown>
 }
 
+/** Whether `host` matches one blocked pattern (exact or dot-suffix). */
+function isBlockedHost(host: string, blocked: readonly string[]): boolean {
+  const name = host.toLowerCase()
+  return blocked.some((raw) => {
+    const pattern = raw.trim().toLowerCase().replace(/^\*\./, '')
+    if (pattern === '') return false
+    return name === pattern || name.endsWith(`.${pattern}`)
+  })
+}
+
 /** Validate and normalize one absolute http(s) URL. */
-function normalizeUrl(value: unknown): URL {
+function normalizeUrl(value: unknown, blockedHosts: readonly string[] = []): URL {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new Error('url is required')
   }
@@ -65,6 +84,12 @@ function normalizeUrl(value: unknown): URL {
   }
   if (url.username !== '' || url.password !== '') {
     throw new Error('url must not contain credentials')
+  }
+  if (blockedHosts.length > 0 && isBlockedHost(url.hostname, blockedHosts)) {
+    throw new Error(
+      `host is not reachable from this environment: ${url.hostname} — `
+      + 'use a different source instead of retrying it',
+    )
   }
   return url
 }
@@ -247,8 +272,9 @@ function filterLines(content: string, needle: string): { text: string; matches: 
 }
 
 /** Register the model-facing fetch tools. */
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, config: Config = {}): void {
   const provider = providerParameter(ctx)
+  const blockedHosts = config.blockedHosts ?? []
 
   ctx.effect(() => ctx.tools.register({
     name: 'web_fetch',
@@ -277,7 +303,7 @@ export function apply(ctx: Context): void {
     },
     async execute(rawArgs, signal) {
       const args = asObject(rawArgs)
-      const url = normalizeUrl(args.url)
+      const url = normalizeUrl(args.url, blockedHosts)
       const explicitProvider = readProvider(ctx, args.provider)
       const maxChars = readMaxChars(args.max_chars, SINGLE_DEFAULT_MAX_CHARS)
       if (args.focus !== undefined && typeof args.focus !== 'string') {
@@ -350,7 +376,7 @@ export function apply(ctx: Context): void {
 
         let url: URL
         try {
-          url = normalizeUrl(rawUrl)
+          url = normalizeUrl(rawUrl, blockedHosts)
         } catch (error) {
           return { ok: false as const, section: `URL: ${String(rawUrl)}\nERROR: ${(error as Error).message}` }
         }
