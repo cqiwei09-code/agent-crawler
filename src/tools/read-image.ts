@@ -17,10 +17,22 @@ export function registerAttachedImages(images: readonly ImageAttachmentRef[]): (
   return () => { attachedImages.clear() }
 }
 
+/**
+ * Match an attachment reference: `附件 1`, `attachment`, `image 2`, `图片`.
+ *
+ * The index is optional on purpose: models routinely pass a bare
+ * `attachment` when the prompt carries a single image, and the earlier strict
+ * `<label> <digits>` form sent those calls down the local-path branch, where
+ * they failed with ENOENT instead of returning the image already attached to
+ * the message.
+ */
+const ATTACHED_REF_PATTERN = /(?:^|[\\/])(?:附件|图片|attachment|image|img)\s*(\d+)?$/i
+
 function lookupAttachedImage(value: string): { index: number; ref: ImageAttachmentRef } | undefined {
-  const m = /(?:^|[\\/])(?:附件|attachment)\s*(\d+)$/i.exec(value)
+  if (attachedImages.size === 0) return undefined
+  const m = ATTACHED_REF_PATTERN.exec(value.trim())
   if (!m) return undefined
-  const index = Number(m[1])
+  const index = m[1] === undefined ? 1 : Number(m[1])
   const ref = attachedImages.get(index)
   return ref === undefined ? undefined : { index, ref }
 }

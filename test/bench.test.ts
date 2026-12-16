@@ -189,6 +189,42 @@ test('read_image tool supports extensionless image URLs via byte inspection', as
   }
 })
 
+test('read_image resolves bare attachment references to the attached image', async () => {
+  const workdir = await mkdtemp(join(tmpdir(), 'bench-read-attached-'))
+  const ctx = new Context()
+
+  try {
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(LocalAttachmentStore, { root: join(workdir, 'attachments') })
+    await ctx.plugin(readImageTool, { root: workdir })
+
+    const ref = await ctx.attachments.saveImageValidated({
+      data: new Uint8Array(PNG_BYTES),
+      mediaType: 'image/png',
+      name: 'attachment-1',
+    })
+
+    const release = readImageTool.registerAttachedImages([ref])
+    try {
+      // Indexed and bare forms must both resolve to the attached image: models
+      // pass a bare `attachment` whenever the prompt carries a single image.
+      for (const path of ['附件 1', '附件', 'attachment', 'attachment 1', 'image 1', '图片']) {
+        const output = await ctx.tools.execute('read_image', JSON.stringify({ path }))
+        assert.ok(Array.isArray(output), `expected an image block for ${path}`)
+        assert.equal(output[1]?.type, 'image', `expected an image block for ${path}`)
+      }
+    } finally {
+      release()
+    }
+
+    // After release the same reference must fall back to local-path resolution.
+    await assert.rejects(() => ctx.tools.execute('read_image', JSON.stringify({ path: 'attachment' })))
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(workdir, { recursive: true, force: true })
+  }
+})
+
 test('runBench writes valid trace.jsonl when multiple tools finish out of order in parallel', async () => {
   const workdir = await mkdtemp(join(tmpdir(), 'bench-trace-'))
   const ctx = new Context()

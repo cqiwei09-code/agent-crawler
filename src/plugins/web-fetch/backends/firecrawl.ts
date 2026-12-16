@@ -7,6 +7,8 @@ export interface FirecrawlFetchConfig {
   /** API key; omitted means the Keyless tier (rate limited by IP). */
   apiKey?: string
   baseURL?: string
+  /** Per-request timeout in ms. Defaults to 60_000. */
+  timeoutMs?: number
 }
 
 interface WireData {
@@ -62,17 +64,19 @@ export class FirecrawlFetchBackend implements FetchBackend {
   readonly name = 'firecrawl'
   private readonly apiKey: string | undefined
   private readonly baseURL: string
+  private readonly timeoutMs: number
 
   constructor(config: FirecrawlFetchConfig) {
     this.apiKey = config.apiKey
     this.baseURL = config.baseURL ?? 'https://api.firecrawl.dev'
+    this.timeoutMs = config.timeoutMs ?? 60_000
   }
 
   async fetch(request: FetchRequest): Promise<FetchResult> {
     const target = parseFetchUrl(request.url)
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/v2/scrape`
-    const timeout = AbortSignal.timeout(60_000)
+    const timeout = AbortSignal.timeout(this.timeoutMs)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response
@@ -199,6 +203,7 @@ export function apply(ctx: Context, config: PluginConfig = {}): void {
   const backend = new FirecrawlFetchBackend({
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(baseURL === undefined ? {} : { baseURL }),
+    ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
   })
   ctx.effect(() => ctx.webFetch.register(backend), 'webfetch:firecrawl')
 }

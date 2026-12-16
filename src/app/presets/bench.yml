@@ -76,12 +76,17 @@ plugins:
     config:
       apiKeyEnv: SERPER_API_KEY
       baseURLEnv: SERPER_SCRAPE_BASE_URL
+      # The bench MITM proxy drops idle connections early; a request that
+      # outlives it surfaces as "无法验证 HTTPS 连接" instead of a timeout.
+      timeoutMs: 8000
 
   - id: web-fetch-firecrawl
     name: web-fetch-firecrawl
     config:
       apiKeyEnv: FIRECRAWL_API_KEY
       baseURLEnv: FIRECRAWL_BASE_URL
+      # See web-fetch-serper: keep every scrape well under the proxy deadline.
+      timeoutMs: 8000
 
   - id: tool-web-search
     name: tool-web-search
