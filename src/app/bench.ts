@@ -28,6 +28,7 @@ import * as deepseek from '../plugins/providers/deepseek/index.ts'
 import type { AttachmentStore } from '../plugins/attachment/index.ts'
 import type { BenchOptions } from './cli.ts'
 import { preparePrompt, scrubSignedUrls } from './bench-attachments.ts'
+import { registerAttachedImages } from '../tools/read-image.ts'
 import { BENCH_PRESET_FILE, loadPresetFile } from './preset-loader.ts'
 import { resolvePresetPlugin } from './preset-resolver.ts'
 
@@ -106,11 +107,19 @@ function argsOf(raw: string): Record<string, unknown> {
 export function inferBenchModel(key: string): string | undefined {
   const payloadPart = key.split('.', 1)[0]
   if (!payloadPart) return undefined
+  // Newer runners prefix the token with `pf_` (preflight / per-task keys);
+  // strip it before base64url decoding.
+  const encoded = payloadPart.startsWith('pf_') ? payloadPart.slice('pf_'.length) : payloadPart
   try {
-    const decoded = Buffer.from(payloadPart, 'base64url').toString('utf8')
-    if (!decoded.startsWith('model:')) return undefined
+    const decoded = Buffer.from(encoded, 'base64url').toString('utf8')
     const parts = decoded.split(':')
-    const model = parts.slice(5).join(':').trim()
+    if (parts.length < 6) return undefined
+    // Payload shape: <kind>:<run>:<task>:<uid>:<expiry>:<modelId>
+    // (kind is `model` for tasks and `preflight` for the preflight check).
+    const kind = parts[0] ?? ''
+    if (!/^[a-z]+$/.test(kind)) return undefined
+    if (!/^\d+$/.test(parts[parts.length - 2] ?? '')) return undefined
+    const model = (parts[parts.length - 1] ?? '').trim()
     return model.length > 0 && /^[\w.-]+$/.test(model) ? model : undefined
   } catch {
     return undefined
@@ -254,6 +263,7 @@ export async function runBench(
   // Download images and files the prompt links, so the model sees the images
   // and the files are readable from the workdir.
   const prepared = await preparePrompt(options.prompt, attachments, workdir)
+  const releaseAttached = registerAttachedImages(prepared.images)
   if (prepared.images.length > 0 || prepared.files.length > 0) {
     process.stderr.write(`attachments: ${prepared.images.length} image(s), ${prepared.files.length} file(s)\n`)
   }
@@ -328,6 +338,8 @@ export async function runBench(
     pendingTools.clear()
     push({ turn, role: 'assistant', content: `ERROR: ${message}` })
     answer = `ERROR: ${message}`
+  } finally {
+    releaseAttached()
   }
 
   const elapsedMs = Date.now() - started

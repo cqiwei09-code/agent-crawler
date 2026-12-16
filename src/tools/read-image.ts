@@ -6,6 +6,24 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { detectImage } from '../plugins/attachment/index.ts'
 import type { ImageMediaType } from '../plugins/attachment/index.ts'
+import type { ImageAttachmentRef } from '../core/llm/index.ts'
+
+const attachedImages = new Map<number, ImageAttachmentRef>()
+
+/** Register 1-based attached images for the active bench/CLI turn so `read_image("附件 1")` resolves directly. */
+export function registerAttachedImages(images: readonly ImageAttachmentRef[]): () => void {
+  attachedImages.clear()
+  images.forEach((ref, i) => attachedImages.set(i + 1, ref))
+  return () => { attachedImages.clear() }
+}
+
+function lookupAttachedImage(value: string): { index: number; ref: ImageAttachmentRef } | undefined {
+  const m = /(?:^|[\\/])(?:附件|attachment)\s*(\d+)$/i.exec(value)
+  if (!m) return undefined
+  const index = Number(m[1])
+  const ref = attachedImages.get(index)
+  return ref === undefined ? undefined : { index, ref }
+}
 
 /** Cordis plugin name used by diagnostics. */
 export const name = 'tool-read-image'
@@ -90,6 +108,15 @@ export function apply(ctx: Context, config: Config = {}): void {
       const requested = (rawArgs as Record<string, unknown>).path
       if (typeof requested !== 'string' || requested.trim() === '') throw new Error('path is required')
       const value = requested.trim()
+
+      const attached = lookupAttachedImage(value)
+      if (attached !== undefined) {
+        const { index, ref } = attached
+        return [
+          { type: 'text', text: `Image: 附件 ${index} (${ref.width}x${ref.height}, ${ref.bytes} bytes)` },
+          { type: 'image', attachment: ref },
+        ]
+      }
 
       const loaded = /^https?:\/\//i.test(value)
         ? await readUrl(value, signal)

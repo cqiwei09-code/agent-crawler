@@ -341,7 +341,8 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
 
       text = await response.text()
       if (!response.ok) {
-        if (attempt < MAX_ATTEMPTS && isTransientStatus(response.status) && !request.signal?.aborted) {
+        const hardQuota = response.status === 429 && /model_limit|达到模型调用上限/i.test(text)
+        if (attempt < MAX_ATTEMPTS && isTransientStatus(response.status) && !hardQuota && !request.signal?.aborted) {
           await delay(retryDelayMs(attempt), request.signal)
           continue
         }

@@ -81,6 +81,9 @@ test('ordinary topic mode is unaffected', () => {
 test('inferBenchModel decodes model id from runner key and ignores plain keys', () => {
   const payload = Buffer.from('model:run_abc:ws-1:194:1796869203:deepseek-v4.1-flash').toString('base64url')
   assert.equal(inferBenchModel(`${payload}.signature`), 'deepseek-v4.1-flash')
+  // Newer runners prefix the token with `pf_` and use a `preflight:` kind.
+  const pfPayload = Buffer.from('preflight:LFLIFFAQALM6XKQWSNAQWFWBHM:image-001:363:1797326417:deepseek-v4.1-flash').toString('base64url')
+  assert.equal(inferBenchModel(`pf_${pfPayload}.signature`), 'deepseek-v4.1-flash')
   assert.equal(inferBenchModel('sk-plain-api-key'), undefined)
 })
 
@@ -103,11 +106,9 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   assert.equal(searchInFull?.disabled, undefined)
   // All keyed backends stay enabled; firecrawl is absent only because this
   // test env has no FIRECRAWL_API_KEY.
-  // serper scrape and firecrawl are disabled in bench.yml (they hang behind
-  // the bench proxy); standard.yml keeps them enabled for daily use.
   assert.deepEqual(fetchSvcInFull?.config, {
     provider: 'deepseek',
-    fallbacks: ['tavily', 'http'],
+    fallbacks: ['tavily', 'http', 'serper'],
   })
 })
 
@@ -393,6 +394,42 @@ test('projectMessagesForLlm folds stale tool outputs and drops initial images fr
   assert.ok(t1?.type === 'text' && t1.text.includes('历史工具输出已折叠') && t1.text.length < 500)
   assert.ok(t2?.type === 'text' && t2.text.includes('历史工具输出已折叠') && t2.text.length < 500)
   assert.ok(t3?.type === 'text' && t3.text.length === 2_000)
+})
+
+test('projectMessagesForLlm folds JSON tool output by keeping scalar fields instead of slicing', () => {
+  const longUrl = `https://picx.zhimg.com/${'a'.repeat(200)}.jpg`
+  const payload = {
+    id: 'eb67c87bde5ed3b991f942e7d4b81838',
+    url_token: 'MarryMea',
+    name: '赵泠',
+    avatar_url: longUrl,
+    avatar_url_template: longUrl,
+    headline: '要为真理而斗争',
+    answer_count: 21533,
+    articles_count: 681,
+  }
+  const toolText = `URL: https://www.zhihu.com/api/v4/members/eb67c87bde5ed3b991f942e7d4b81838?include=answer_count\nTitle: (untitled)\n\n\`\`\`json\n${JSON.stringify(payload)}\n\`\`\``
+  const messages = [
+    createUserMessage({ content: [{ type: 'text', text: '查回答数' }], source: { kind: 'user' } }),
+    createAssistantMessage({
+      content: [{ type: 'tool-call', id: ToolCallId('c1'), name: 'web_fetch', arguments: '{}' }],
+      source: { provider: 'mock', model: 'm' },
+    }),
+    createToolResultMessage({ callId: ToolCallId('c1'), content: [{ type: 'text', text: toolText }] }),
+    createAssistantMessage({
+      content: [{ type: 'tool-call', id: ToolCallId('c2'), name: 'web_search', arguments: '{}' }],
+      source: { provider: 'mock', model: 'm' },
+    }),
+    createToolResultMessage({ callId: ToolCallId('c2'), content: [{ type: 'text', text: 'later' }] }),
+  ]
+
+  const projected = projectMessagesForLlm(messages, 5)
+  const folded = projected[2]?.content[0]
+  assert.ok(folded?.type === 'text')
+  assert.ok(folded.text.includes('历史工具输出已折叠'))
+  assert.ok(folded.text.includes('"answer_count":21533'))
+  assert.ok(folded.text.includes('MarryMea'))
+  assert.ok(!folded.text.includes(longUrl))
 })
 
 test('focusContent extracts relevant context windows around keywords', () => {

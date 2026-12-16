@@ -356,6 +356,72 @@ function callSignature(name: string, rawArgs: string): string {
   return `${name}:${rawArgs.trim()}`
 }
 
+/**
+ * Compress one JSON value for stale-history folding.
+ *
+ * Long URLs/base64 strings are shortened and big arrays replaced by a count,
+ * so scalar facts (answer_count, dates, ids) survive instead of being sliced
+ * away by blind head/tail truncation.
+ */
+function compactJsonValue(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') {
+    if (value.startsWith('data:')) return `<data:${value.length} chars>`
+    return value.length > 80 ? `${value.slice(0, 60)}...<${value.length} chars>` : value
+  }
+  if (Array.isArray(value)) {
+    if (value.length <= 3 && value.every((item) => item === null || typeof item !== 'object')) return value
+    return `<array:${value.length} items>`
+  }
+  if (value !== null && typeof value === 'object') {
+    if (depth >= 4) return '<object>'
+    const compacted: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      compacted[key] = compactJsonValue(item, depth + 1)
+    }
+    return compacted
+  }
+  return value
+}
+
+/** Max characters of compressed JSON kept in a folded tool result. */
+const FOLDED_JSON_LIMIT = 1_000
+
+/**
+ * JSON-aware folding for tool outputs that embed a JSON payload.
+ *
+ * Returns undefined when the text carries no parseable JSON object/array, so
+ * the caller can fall back to plain head/tail folding.
+ */
+function foldJsonToolText(text: string): string | undefined {
+  const candidates: { raw: string; start: number; end: number }[] = []
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(text)
+  if (fence !== null) {
+    candidates.push({ raw: fence[1] ?? '', start: fence.index, end: fence.index + fence[0].length })
+  }
+  const trimmed = text.trim()
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    candidates.push({ raw: trimmed, start: text.indexOf(trimmed), end: text.length })
+  }
+  for (const candidate of candidates) {
+    const raw = candidate.raw.trim()
+    if (raw === '') continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      continue
+    }
+    if (typeof parsed !== 'object' || parsed === null) continue
+    const header = text.slice(0, candidate.start).trim()
+    const headerLine = header === '' ? '' : `${header.replace(/\s+/g, ' ').slice(0, 200)}\n`
+    const body = JSON.stringify(compactJsonValue(parsed))
+    const clipped = body.length > FOLDED_JSON_LIMIT ? `${body.slice(0, FOLDED_JSON_LIMIT)}...<${body.length} chars>` : body
+    const omitted = text.length - clipped.length
+    return `${headerLine}${clipped}\n...[历史工具输出已折叠 ${omitted} 字符（保留 JSON 结构化字段）]...`
+  }
+  return undefined
+}
+
 /** Extract hostname from `web_fetch` arguments, if valid. */
 function fetchHostOf(rawArgs: string): string | undefined {
   try {
@@ -415,6 +481,11 @@ export function projectMessagesForLlm(
         }
         if (block.type === 'text' && block.text.length > STALE_TOOL_THRESHOLD) {
           changed = true
+          const foldedJson = foldJsonToolText(block.text)
+          if (foldedJson !== undefined) {
+            compacted.push({ type: 'text', text: foldedJson })
+            continue
+          }
           const omitted = block.text.length - STALE_TOOL_HEAD - STALE_TOOL_TAIL
           compacted.push({
             type: 'text',
