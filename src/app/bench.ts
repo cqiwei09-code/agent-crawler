@@ -219,7 +219,14 @@ export function adaptBenchPreset(
         : ([...activeFetch][0] ?? 'http'))
     : undefined
 
+  const needHttpFallback = activeFetch.size === 0
+  if (needHttpFallback) activeFetch.add('http')
+
   const plugins: PluginRef[] = preset.plugins.map((entry) => {
+    if (entry.name === 'web-fetch-http' && needHttpFallback) {
+      const { disabled: _unused, ...rest } = entry
+      return rest
+    }
     if (entry.disabled === true) return entry
 
     if (entry.name in SEARCH_BACKEND_BY_PLUGIN) {

@@ -106,10 +106,11 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   const fetchSvcInFull = fullKey.plugins.find((p) => p.name === 'web-fetch-service')
   const httpInFull = fullKey.plugins.find((p) => p.name === 'web-fetch-http')
   assert.equal(searchInFull?.disabled, undefined)
-  // Single-backend Firecrawl in bench mode: no fallback chain and http hidden when the key is set.
+  // Pure cloud-API fallback chain under bench: firecrawl leads and tavily/serper/deepseek
+  // back it up on 429 rate limits, while host-direct http stays disabled.
   assert.deepEqual(fetchSvcInFull?.config, {
     provider: 'firecrawl',
-    fallbacks: [],
+    fallbacks: ['tavily', 'serper', 'deepseek'],
   })
   assert.equal(httpInFull?.disabled, true)
 
@@ -117,10 +118,12 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
     TAVILY_API_KEY: 'tvly-test',
   })
   const fetchSvcNoFc = noFirecrawl.plugins.find((p) => p.name === 'web-fetch-service')
+  const httpInNoFc = noFirecrawl.plugins.find((p) => p.name === 'web-fetch-http')
   assert.deepEqual(fetchSvcNoFc?.config, {
-    provider: 'http',
+    provider: 'tavily',
     fallbacks: [],
   })
+  assert.equal(httpInNoFc?.disabled, true)
 })
 
 test('preparePrompt detects extensionless image assets, saves CSV assets, keeps web URLs, and scrubs tickets', async () => {
