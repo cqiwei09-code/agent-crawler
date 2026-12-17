@@ -101,6 +101,10 @@ plugins:
 
   - id: tool-subagent
     name: tool-subagent
+    config:
+      # Run subtasks sequentially under bench to avoid nested HTTPS bursts and
+      # upstream 429s while keeping isolated deep-research capability intact.
+      concurrency: 1
 
   - id: tool-read-image
     name: tool-read-image

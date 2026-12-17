@@ -47,6 +47,8 @@ export interface RunOptions {
   onUsage?: (usage: TokenUsage) => void
   /** Override the per-turn round cap; the loop default applies when omitted. */
   maxRounds?: number
+  /** Cap on concurrent tool executions within one assistant turn (unbounded when omitted). */
+  toolConcurrency?: number
   /** Soft Unix-ms deadline after which no further tool rounds are started. */
   deadlineMs?: number
   /** When true, request one final tool-free synthesis answer upon hitting maxRounds or deadlineMs. */
@@ -126,10 +128,10 @@ const ADVISOR_INTERVAL = 4
  * state and suggests a concrete next step instead of injecting a fixed text.
  */
 const STALL_ADVISOR_PROMPT = `你是研究监控代理，独立复核主代理当前的检索进展。
-根据提供的「当前进展摘要」，判断是否存在方向重复、证据不足或遗漏，并给出 1～3 条具体的下一步建议（不超过 120 字），例如：
-- 换什么信息源（官方 API、媒体报道、百科、归档）
-- 换什么检索词或视角
-- 是否可以直接基于已有证据作答
+根据提供的「当前进展摘要」，给出 1～3 条具体的下一步建议（不超过 140 字）：
+- 若主代理停留在二级转载/评论文章，提醒其顺藤摸瓜回溯最早的一手出处（原始帖文/视频/公告/论文/本人自述或权威专访），并明确区分原创者与传播者；
+- 严禁建议重抓「已抓取 URL」列表里的页面；
+- 给出具体的下一条检索词/视角，或指出已有足够一手证据应立即收敛作答。
 只输出建议本身，不要解释。`
 
 /**
@@ -171,13 +173,18 @@ async function requestStallAdvice(
 /** Build a compact progress summary for the stall advisor. */
 function stallSummary(
   round: number,
+  maxRounds: number,
   question: string,
   recentQueries: readonly string[],
+  fetchedUrls: ReadonlySet<string>,
   outcomes: readonly { call: { name: string }; preview: string }[],
 ): string {
-  const lines: string[] = [`任务：${question}`, `已进行 ${round} 轮检索。`]
+  const lines: string[] = [`任务：${question}`, `已进行 ${round} 轮检索（上限 ${maxRounds} 轮）。`]
   if (recentQueries.length > 0) {
     lines.push(`最近的搜索词：${recentQueries.slice(-5).join(' | ')}`)
+  }
+  if (fetchedUrls.size > 0) {
+    lines.push(`已抓取 URL（勿建议重抓）：${[...fetchedUrls].slice(-8).join(' | ')}`)
   }
   const recent = outcomes.slice(-3).map((outcome) => {
     const snippet = outcome.preview.replace(/\s+/g, ' ').slice(0, 120)
@@ -185,6 +192,28 @@ function stallSummary(
   })
   if (recent.length > 0) lines.push(`最近结果：\n${recent.join('\n')}`)
   return lines.join('\n')
+}
+
+/** Run async work over `items` with an optional concurrency cap, preserving order. */
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number | undefined,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (limit === undefined || limit <= 0 || items.length <= limit) {
+    return Promise.all(items.map(worker))
+  }
+  const results: R[] = new Array(items.length)
+  let next = 0
+  const run = async (): Promise<void> => {
+    while (true) {
+      const index = next++
+      if (index >= items.length) return
+      results[index] = await worker(items[index] as T)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+  return results
 }
 
 /**
@@ -640,6 +669,7 @@ export class AgentLoop extends Service {
     const seenCalls = new Set<string>()
     const blockedHosts = new Map<string, number>()
     const seenSearchUrls = new Set<string>()
+    const fetchedUrls = new Set<string>()
     // Stall signals: repeated queries, repeated hosts, repeated summary content,
     // and rounds that returned no substantial content.
     const recentQueries: string[] = []
@@ -681,7 +711,7 @@ export class AgentLoop extends Service {
       // calls (for example several read_image or web_fetch calls) would
       // otherwise serialize, and the model already asked for all of them.
       // Logs are still appended in call order, so replay stays deterministic.
-      const outcomes = await Promise.all(calls.map(async (call) => {
+      const outcomes = await mapBounded(calls, options.toolConcurrency, async (call) => {
         options.onToolCall?.(call.name, call.arguments, call.id)
         parentCtx?.onSubagentTool?.onCall?.(options.subagentLabel ?? "subagent", call.name, call.arguments, call.id)
         const signature = IDEMPOTENT_TOOLS.has(call.name)
@@ -733,8 +763,19 @@ export class AgentLoop extends Service {
             blockedHosts.set(host, (blockedHosts.get(host) ?? 0) + 1)
           }
         }
+        if (!isError && (call.name === 'web_fetch' || call.name === 'web_fetch_many')) {
+          try {
+            const parsed = JSON.parse(call.arguments) as { url?: unknown; urls?: unknown }
+            if (typeof parsed.url === 'string') fetchedUrls.add(parsed.url)
+            if (Array.isArray(parsed.urls)) {
+              for (const u of parsed.urls) if (typeof u === 'string') fetchedUrls.add(u)
+            }
+          } catch {
+            // Ignore malformed tool arguments when recording telemetry.
+          }
+        }
         return { call, content, isError, preview }
-      }))
+      })
 
       // Detect "banging on the same wall": repeated queries, repeated hosts,
       // or rounds that yielded no substantial page content. A round only counts
@@ -804,7 +845,7 @@ export class AgentLoop extends Service {
         advisorAdvice = await requestStallAdvice(
           this.ctx.llm,
           route,
-          stallSummary(round, question, recentQueries, outcomes),
+          stallSummary(round, maxRounds, question, recentQueries, fetchedUrls, outcomes),
           options.signal,
         )
       }

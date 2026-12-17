@@ -23,7 +23,10 @@ const BATCH_DEFAULT_MAX_CHARS = 2500
 const MAX_BATCH_URLS = 10
 
 /** Pages fetched at once by `web_fetch_many`. */
-const BATCH_CONCURRENCY = 3
+const BATCH_CONCURRENCY = 2
+
+/** Cap on cached raw pages per tool instance to keep memory bounded. */
+const PAGE_CACHE_LIMIT = 60
 
 /**
  * Map items with a bounded number of concurrent workers.
@@ -275,6 +278,28 @@ function filterLines(content: string, needle: string): { text: string; matches: 
 export function apply(ctx: Context, config: Config = {}): void {
   const provider = providerParameter(ctx)
   const blockedHosts = config.blockedHosts ?? []
+  const pageCache = new Map<string, FetchResult>()
+
+  const fetchCached = async (
+    url: string,
+    explicitProvider: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<FetchResult> => {
+    const key = `${explicitProvider ?? 'auto'}\0${url}`
+    const hit = pageCache.get(key)
+    if (hit !== undefined) return hit
+    const result = await ctx.webFetch.fetch({
+      url,
+      ...(explicitProvider === undefined ? {} : { provider: explicitProvider }),
+      ...(signal === undefined ? {} : { signal }),
+    })
+    if (pageCache.size >= PAGE_CACHE_LIMIT) {
+      const oldest = pageCache.keys().next().value
+      if (oldest !== undefined) pageCache.delete(oldest)
+    }
+    pageCache.set(key, result)
+    return result
+  }
 
   ctx.effect(() => ctx.tools.register({
     name: 'web_fetch',
@@ -311,11 +336,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       }
       const focus = typeof args.focus === 'string' ? args.focus.trim() : ''
 
-      const result = await ctx.webFetch.fetch({
-        url: url.toString(),
-        ...(explicitProvider === undefined ? {} : { provider: explicitProvider }),
-        ...(signal === undefined ? {} : { signal }),
-      })
+      const result = await fetchCached(url.toString(), explicitProvider, signal)
 
       return formatFetchResult(result, url.toString(), maxChars, focus)
     },
@@ -383,11 +404,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 
         const header = [`URL: ${url.toString()}`]
         try {
-          const result = await ctx.webFetch.fetch({
-            url: url.toString(),
-            ...(explicitProvider === undefined ? {} : { provider: explicitProvider }),
-            ...(signal === undefined ? {} : { signal }),
-          })
+          const result = await fetchCached(url.toString(), explicitProvider, signal)
 
           header[0] = `URL: ${result.url || url.toString()}`
           header.push(`Title: ${result.title || '(untitled)'}`)

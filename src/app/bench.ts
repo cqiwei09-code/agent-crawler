@@ -70,6 +70,7 @@ interface UsageTotals {
 interface BenchRunOptions {
   images?: readonly import('../core/llm/index.ts').ImageAttachmentRef[]
   maxRounds?: number
+  toolConcurrency?: number
   deadlineMs?: number
   synthesizeOnLimit?: boolean
   compactHistory?: boolean
@@ -208,11 +209,28 @@ export function adaptBenchPreset(
     if (fetchId !== undefined && hasKey(entry)) activeFetch.add(fetchId)
   }
 
+  const fetchSvcEntry = preset.plugins.find((e) => e.name === 'web-fetch-service' && e.disabled !== true)
+  const fetchSvcCfg = fetchSvcEntry && isRecord(fetchSvcEntry.config) ? fetchSvcEntry.config : {}
+  const explicitSingleFetch = Array.isArray(fetchSvcCfg['fallbacks']) && fetchSvcCfg['fallbacks'].length === 0
+  const primaryFetchId = explicitSingleFetch
+    ? (typeof fetchSvcCfg['provider'] === 'string' && activeFetch.has(fetchSvcCfg['provider'])
+        ? fetchSvcCfg['provider']
+        : ([...activeFetch][0] ?? 'http'))
+    : undefined
+
   const plugins: PluginRef[] = preset.plugins.map((entry) => {
     if (entry.disabled === true) return entry
 
-    if (entry.name in SEARCH_BACKEND_BY_PLUGIN || entry.name in FETCH_BACKEND_BY_PLUGIN) {
+    if (entry.name in SEARCH_BACKEND_BY_PLUGIN) {
       return hasKey(entry) ? entry : { ...entry, disabled: true }
+    }
+
+    if (entry.name in FETCH_BACKEND_BY_PLUGIN) {
+      if (!hasKey(entry)) return { ...entry, disabled: true }
+      if (primaryFetchId !== undefined && FETCH_BACKEND_BY_PLUGIN[entry.name] !== primaryFetchId) {
+        return { ...entry, disabled: true }
+      }
+      return entry
     }
 
     if (entry.name === 'web-search-service') {
@@ -324,6 +342,7 @@ export async function runBench(
     answer = await agent.run(prepared.prompt, {
       images: prepared.images,
       maxRounds: BENCH_MAX_ROUNDS,
+      toolConcurrency: 2,
       deadlineMs: started + SOFT_DEADLINE_MS,
       synthesizeOnLimit: true,
       compactHistory: true,

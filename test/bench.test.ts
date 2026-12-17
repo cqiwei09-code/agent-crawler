@@ -104,12 +104,14 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   })
   const searchInFull = fullKey.plugins.find((p) => p.name === 'tool-web-search')
   const fetchSvcInFull = fullKey.plugins.find((p) => p.name === 'web-fetch-service')
+  const httpInFull = fullKey.plugins.find((p) => p.name === 'web-fetch-http')
   assert.equal(searchInFull?.disabled, undefined)
-  // Single-backend Firecrawl in bench mode: no fallback chain when the key is set.
+  // Single-backend Firecrawl in bench mode: no fallback chain and http hidden when the key is set.
   assert.deepEqual(fetchSvcInFull?.config, {
     provider: 'firecrawl',
     fallbacks: [],
   })
+  assert.equal(httpInFull?.disabled, true)
 
   const noFirecrawl = adaptBenchPreset(raw, {
     TAVILY_API_KEY: 'tvly-test',
@@ -637,6 +639,38 @@ test('AgentLoop deduplicates identical read-only tool calls and trips circuit br
     assert.equal(answer, 'done')
     assert.equal(searchExecutions, 1)
     assert.equal(fetchExecutions, 2)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('web_fetch reuses cached page across different focus queries without re-fetching', async () => {
+  const ctx = new Context()
+  let fetchCount = 0
+  try {
+    await ctx.plugin(ToolRegistry)
+    const { WebFetchService } = await import('../src/plugins/web-fetch/service.ts')
+    await ctx.plugin(WebFetchService, { provider: 'mock', fallbacks: [] })
+    ctx.webFetch.register({
+      name: 'mock',
+      async fetch(req) {
+        fetchCount++
+        return {
+          url: req.url,
+          title: 'Mock Article',
+          content: 'Intro line\nAlpha fact: 2024\nMiddle line\nBeta fact: UIUC\nEnd line',
+          provider: 'mock',
+        }
+      },
+    })
+    const webFetchTool = await import('../src/plugins/web-fetch/tool.ts')
+    await ctx.plugin(webFetchTool)
+
+    const out1 = await ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://example.com/post', focus: 'Alpha' }))
+    const out2 = await ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://example.com/post', focus: 'Beta' }))
+    assert.equal(fetchCount, 1)
+    assert.match(String(out1), /Alpha fact: 2024/)
+    assert.match(String(out2), /Beta fact: UIUC/)
   } finally {
     await ctx.fiber.dispose()
   }
