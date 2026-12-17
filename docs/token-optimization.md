@@ -29,6 +29,7 @@
 ### 2.3 降低网络耗时：级联搜索 + 精简 3 级快速抓取链
 - **文件**：`src/app/presets/bench.yml`
 - **`web-search-service`**：改为 `strategy: cascade`（`tavily` 主源、`serper` 备用、`deepseek` 兜底），首选质量达标即刻返回，无需等待最慢源。
+  > 现状更新（2026-12-17）：bench preset 现改为 `strategy: parallel`（tavily + serper + deepseek 并发合并去重），用更高召回减少总轮次与 Token；`standard.yml` 原本也是 `parallel`。
 - **`web-fetch-service`**：改为 3 级快速链 `deepseek`（实测约 130ms）→ `tavily`（JS/富文本页高成功率）→ `http`（直连与分页兜底），避免遇到短页或反爬页时串行卡在 5 个后端上。
   > 现状更新（2026-12-17）：bench preset 已进一步收敛为单后端 `firecrawl`（`fallbacks: []`、`timeoutMs: 30000`），只在缺少 `FIRECRAWL_API_KEY` 时降级为单后端 `http`，以规避多级 fallback 在 abort 后切换后端触发的 runner 代理竞态；`standard.yml` 仍保留多后端链。
 
@@ -39,7 +40,7 @@
 
 ### 2.5 轮数/超时收紧、反爬止损与持久化诊断日志
 - **文件**：`src/app/bench.ts`、`src/core/system-prompt/index.ts`
-- `BENCH_MAX_ROUNDS` 从 `40` 下调为 `12`，`SOFT_DEADLINE_MS` 从 `140_000` 下调为 `95_000`（配合 `synthesizeOnLimit: true` 提前收束作答）。
+- `BENCH_MAX_ROUNDS` 从 `40` 下调为 `11`，`SOFT_DEADLINE_MS` 从 `140_000` 上调为 `115_000`（配合 `synthesizeOnLimit: true` 提前收束作答）；`runBench` 传入 `toolConcurrency: 2` 限制同轮工具并发，`tool-subagent` 在 bench 下 `concurrency: 1`。
 - 更新 `SYSTEM_PROMPT`：
   - 首轮看图时先把识别出的全部文字、编号、日期简短写出再检索；
   - 遇到 403/登录墙反爬站点禁止反复换 URL 强抓，改用 `web_search`（如 `site:<domain> "<关键词>"`）查索引摘要；
@@ -61,5 +62,6 @@
 - **会话内去重与反爬域名熔断**（`src/core/agent-loop/index.ts`）：完全相同的只读工具调用 0ms 短路；同一域名连续 2 次触发 401/403/反爬校验后熔断并提示改用 `site:` 搜索。
 - **TUI 实时 Token 与缓存看板**（`src/app/tui.ts`）：底部状态栏接入 `onUsage` 实时展示 `tokens`、`cache` 命中率与 `rounds`。
 - **批量抓取跨页模板去噪与表格列保留**（`src/plugins/web-fetch/tool.ts`、`http.ts`）：`web_fetch_many` 在同批 >=3 页时自动剥离 >=60% 页面共有的导航栏/页脚行；HTML `<td>/<th>` 转换为 ` | ` 保持多列表格对齐。
-- **通用研究监控与独立复核建议**（`src/core/agent-loop/index.ts`）：用内容级信号（相似查询、搜索摘要新增词元占比、同域名抓取次数、抓取受阻）判断是否卡壳，连续 2 轮无新证据时注入 `[监控打断]` 并调用独立无工具监控代理给出下一步建议；主代理每 4 轮还会收到一次 `[监控巡检]` 独立复核建议，避免只换 URL 不换思路的空转。
+- **通用研究监控与独立复核建议**（`src/core/agent-loop/index.ts`）：用内容级信号（相似查询、搜索摘要新增词元占比、同域名抓取次数、抓取受阻）判断是否卡壳，连续 2 轮无新证据时注入 `[监控打断]` 并调用独立无工具监控代理给出下一步建议；主代理每 4 轮还会收到一次 `[监控巡检]` 独立复核建议，避免只换 URL 不换思路的空转。监控摘要会带上轮数上限与已抓取 URL 列表，并提醒回溯最早一手出处、禁止建议重抓已抓取 URL。
+- **页面缓存与工具并发阀**（`src/plugins/web-fetch/tool.ts`、`src/core/agent-loop/index.ts`、`src/app/bench.ts`）：`web_fetch` / `web_fetch_many` 共用按 `provider+url` 键的 60 页 LRU 缓存，不同 `focus` 复用同一抓取结果；`web_fetch_many` 批内并发从 3 降为 2；`AgentLoop` 新增 `toolConcurrency` 上限，bench 下设为 2。
 - **受控并行研究子代理与上下文提纯**（`src/plugins/subagent/tool.ts`）：需要并行查证独立目标或独立复核结论时调用 `research_subtasks` 派生隔离 `Session` 子代理（上限 3 轮、限时止损、连续 2 轮无进展 `abortOnStall` 自动掐断、禁递归），原始网页随子会话销毁，仅向主上下文注入高密度提纯证据与 URL，并通过 `AsyncLocalStorage` 完整汇总全链路 Token 与来源记录。

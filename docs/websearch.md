@@ -383,6 +383,8 @@ Tavily 见 [tavily.md](tavily.md)，Serper 见 [serper.md](serper.md)。
 ## 12. 当前约定
 
 - 标准 preset 注册 DeepSeek、Tavily、Serper，默认 `strategy: parallel`；
+- bench preset 同样使用 `strategy: parallel`（tavily + serper + deepseek），
+  以一轮高召回减少总轮次与 Token；
 - 显式 provider 跳过排序，provider 列表在注册工具时快照；
 - 工具只依赖 `ctx.webSearch`，不 import provider；
 - Core 不感知搜索服务商。

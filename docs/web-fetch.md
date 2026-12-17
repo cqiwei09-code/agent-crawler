@@ -331,8 +331,9 @@ Last page: https://example.com/article?page=23
 
 ### 11.2 `web_fetch_many`
 
-- 1–10 个 URL，严格串行；
+- 1–10 个 URL，批内并发 2（结果保持输入顺序）；
 - 每个 URL 独立 try/catch，单个失败不影响其他；
+- 与 `web_fetch` 共用按 `provider+url` 键的页面缓存（上限 60 页，LRU）；
 - `filter` 按行过滤，返回匹配行和上一行，并统计匹配数。
 
 ```text
@@ -405,6 +406,9 @@ ERROR: HTTP 404 ...
 ## 16. 当前约定
 
 - 标准 preset 按 Tavily → Firecrawl → DeepSeek → HTTP → Serper 链式尝试；
+- bench preset 只保留单后端 Firecrawl（`fallbacks: []`、`timeoutMs: 30000`），
+  零密钥时降级为单后端 `http`，其余抓取后端在 bench 下禁用；
 - 可重试错误或正文不足 800 字符时前进到下一个后端；
 - 显式 provider 跳过链；
+- `web_fetch` / `web_fetch_many` 共享页面缓存，批内并发为 2；
 - 工具只依赖 `ctx.webFetch`，不 import provider。

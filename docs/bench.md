@@ -180,7 +180,7 @@ harness-bench --version                                    # 查看版本
 | `src/app/cli.ts` | 识别 `--baseurl` / `--key` / `prompt` |
 | `src/app/bench.ts` | 组装最小宿主、跑题、写 trace 和 timing、输出 `<hb_result>` |
 | `src/app/bench-attachments.ts` | 提取并下载 prompt 里的附件，剥离签名链接 |
-| `src/app/presets/bench.yml` | bench 专用插件组合：单后端 firecrawl 抓取、搜索级联、`blockedHosts` |
+| `src/app/presets/bench.yml` | bench 专用插件组合：单后端 firecrawl 抓取、parallel 搜索、`blockedHosts`、子代理串行 |
 
 关键参数（`src/app/bench.ts`）：
 
@@ -188,18 +188,26 @@ harness-bench --version                                    # 查看版本
 const SOFT_DEADLINE_MS = 115_000   // 软截止，留余量给 180s 硬超时
 const BENCH_MAX_ROUNDS = 11        // 每题最大工具轮数
 const TRACE_RESULT_MAX_CHARS = 1_200
+// runBench 调用 agent.run 时传 toolConcurrency: 2
 ```
 
 模型名从 Runner 的临时 key 里解出（`inferBenchModel`），可用 `BENCH_MODEL` 覆盖。
 
 bench preset 的抓取链约定（`src/app/presets/bench.yml`）：
 
+- `web-search-service` 使用 `strategy: parallel`（tavily + serper + deepseek
+  并发合并去重），一轮拿到高召回线索以减少总轮次和 Token；
 - `web-fetch-service` 固定 `provider: firecrawl`、`fallbacks: []`；有
   `FIRECRAWL_API_KEY` 时只走 firecrawl，零密钥环境由 `adaptBenchPreset`
   降级为单后端 `http`。`adaptBenchPreset` 会保留显式空 `fallbacks: []`，
-  不会把其余已注册后端重新拼回链里；
+  并在单后端模式下禁用其余抓取后端插件（包括 `web-fetch-http`）；
 - `web-fetch-deepseek` / `web-fetch-tavily` / `web-fetch-serper` 在 bench
   preset 下 `disabled: true`，`standard.yml` 保持完整多后端链；
+- `tool-subagent` 配置 `concurrency: 1`，bench 下子任务顺序执行，避免嵌套
+  并发 HTTPS 突发和上游 429；
+- `AgentLoop` 在 bench 下以 `toolConcurrency: 2` 限制同一轮工具并发；
+- `web_fetch` / `web_fetch_many` 共用页面缓存（同一 URL+provider 只抓一次），
+  `web_fetch_many` 批内并发为 2；
 - `tool-web-fetch` 只拦截 `r.jina.ai` / `s.jina.ai`；Wikipedia、
   web.archive.org 等目标由 Firecrawl 远端抓取，不再本地直连；
 - `trace.jsonl` / `timing.json` 是每题运行产物，已加入 `.gitignore`。
