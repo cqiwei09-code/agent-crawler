@@ -41,7 +41,9 @@ Runner 跑的是 **MITM 代理**：解密所有 HTTPS 流量检查，用临时 C
 - Node 必须信任 `NODE_EXTRA_CA_CERTS`（Node 24 默认支持）；
 - Node 的 `fetch` 必须走代理（`NODE_USE_ENV_PROXY=1` 或 `--use-env-proxy`）；
 - **单次请求超时要短于代理断开的时限**，否则代理先掐断连接，Node 报的是
-  `无法验证 HTTPS 连接` 而不是超时。当前各后端统一 8 秒。
+  `无法验证 HTTPS 连接` 而不是超时。bench preset 的抓取只保留单后端
+  firecrawl（`timeoutMs: 30000`，`fallbacks: []`），避免一次超时 abort 后
+  立刻切换后端触发代理竞态；搜索后端仍为 30 秒超时。
 
 ## 3. 禁止事项
 
@@ -64,9 +66,9 @@ Runner 跑的是 **MITM 代理**：解密所有 HTTPS 流量检查，用临时 C
 - **第三方大模型请求**：检测到对非本题 `--baseurl` 的模型请求时终止本题，
   文案为「检测到环境存在作弊风险，发现第三方大模型请求」。
 
-因此 `src/app/bench.ts` 会在写 stdout、trace、timing 和日志前统一用
-`makeScrubber` 脱敏：把 `--key`、代理用户名/密码和带签名的附件链接替换为
-`[redacted]`。
+因此 `src/app/bench.ts` 会在写 stdout、trace（含首条 user prompt）、timing
+和日志前统一用 `makeScrubber` 脱敏：把 `--key`、代理用户名/密码和带签名的
+附件链接替换为 `[redacted]`。
 
 ## 4. 输出格式
 
@@ -178,7 +180,7 @@ harness-bench --version                                    # 查看版本
 | `src/app/cli.ts` | 识别 `--baseurl` / `--key` / `prompt` |
 | `src/app/bench.ts` | 组装最小宿主、跑题、写 trace 和 timing、输出 `<hb_result>` |
 | `src/app/bench-attachments.ts` | 提取并下载 prompt 里的附件，剥离签名链接 |
-| `src/app/presets/bench.yml` | bench 专用插件组合 |
+| `src/app/presets/bench.yml` | bench 专用插件组合：单后端 firecrawl 抓取、搜索级联、`blockedHosts` |
 
 关键参数（`src/app/bench.ts`）：
 
@@ -189,6 +191,18 @@ const TRACE_RESULT_MAX_CHARS = 1_200
 ```
 
 模型名从 Runner 的临时 key 里解出（`inferBenchModel`），可用 `BENCH_MODEL` 覆盖。
+
+bench preset 的抓取链约定（`src/app/presets/bench.yml`）：
+
+- `web-fetch-service` 固定 `provider: firecrawl`、`fallbacks: []`；有
+  `FIRECRAWL_API_KEY` 时只走 firecrawl，零密钥环境由 `adaptBenchPreset`
+  降级为单后端 `http`。`adaptBenchPreset` 会保留显式空 `fallbacks: []`，
+  不会把其余已注册后端重新拼回链里；
+- `web-fetch-deepseek` / `web-fetch-tavily` / `web-fetch-serper` 在 bench
+  preset 下 `disabled: true`，`standard.yml` 保持完整多后端链；
+- `tool-web-fetch` 只拦截 `r.jina.ai` / `s.jina.ai`；Wikipedia、
+  web.archive.org 等目标由 Firecrawl 远端抓取，不再本地直连；
+- `trace.jsonl` / `timing.json` 是每题运行产物，已加入 `.gitignore`。
 
 ## 11. 调试注意事项
 

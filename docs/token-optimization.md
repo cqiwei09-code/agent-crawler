@@ -30,6 +30,7 @@
 - **文件**：`src/app/presets/bench.yml`
 - **`web-search-service`**：改为 `strategy: cascade`（`tavily` 主源、`serper` 备用、`deepseek` 兜底），首选质量达标即刻返回，无需等待最慢源。
 - **`web-fetch-service`**：改为 3 级快速链 `deepseek`（实测约 130ms）→ `tavily`（JS/富文本页高成功率）→ `http`（直连与分页兜底），避免遇到短页或反爬页时串行卡在 5 个后端上。
+  > 现状更新（2026-12-17）：bench preset 已进一步收敛为单后端 `firecrawl`（`fallbacks: []`、`timeoutMs: 30000`），只在缺少 `FIRECRAWL_API_KEY` 时降级为单后端 `http`，以规避多级 fallback 在 abort 后切换后端触发的 runner 代理竞态；`standard.yml` 仍保留多后端链。
 
 ### 2.4 多模态图片像素预算收紧
 - **文件**：`src/plugins/attachment/store.ts`、`src/app/presets/bench.yml`
