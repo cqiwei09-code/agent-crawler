@@ -676,6 +676,120 @@ test('web_fetch reuses cached page across different focus queries without re-fet
   }
 })
 
+test('AgentLoop treats read_image and distinct paginated web_fetch URLs as progress without false stall', async () => {
+  const ctx = new Context()
+  const seenToolOutputs: string[] = []
+  let callIndex = 0
+  try {
+    await ctx.plugin(LlmService)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(AgentLoop)
+
+    const fakeRef = {
+      attachmentId: AttachmentId(`sha256:${'b'.repeat(64)}`),
+      mediaType: 'image/png' as const,
+    }
+    ctx.tools.register({
+      name: 'read_image',
+      description: 'mock read_image',
+      parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+      async execute() {
+        return [
+          { type: 'text', text: 'Image: mock.png (100x100)' },
+          { type: 'image', attachment: fakeRef },
+        ]
+      },
+    })
+    ctx.tools.register({
+      name: 'web_fetch',
+      description: 'mock web_fetch',
+      parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+      async execute(args) {
+        const { url } = args as { url: string }
+        return `URL: ${url}\nTitle: Page\n${'Notice item 2024-09-01 '.repeat(10)}`
+      },
+    })
+
+    ctx.llm.registerAdapter({
+      provider: 'mock',
+      async complete(request) {
+        for (const m of request.messages) {
+          if (m.role === 'tool') {
+            for (const b of m.content) if (b.type === 'text') seenToolOutputs.push(b.text)
+          }
+        }
+        callIndex++
+        if (callIndex === 1) {
+          return { finishReason: { kind: 'tool-calls' }, content: [{ type: 'tool-call', id: ToolCallId('c1'), name: 'read_image', arguments: '{"path":"a.png"}' }] }
+        }
+        if (callIndex === 2) {
+          return { finishReason: { kind: 'tool-calls' }, content: [{ type: 'tool-call', id: ToolCallId('c2'), name: 'web_fetch', arguments: '{"url":"https://example.edu.cn/list1.htm"}' }] }
+        }
+        if (callIndex === 3) {
+          return { finishReason: { kind: 'tool-calls' }, content: [{ type: 'tool-call', id: ToolCallId('c3'), name: 'web_fetch', arguments: '{"url":"https://example.edu.cn/list2.htm"}' }] }
+        }
+        if (callIndex === 4) {
+          return { finishReason: { kind: 'tool-calls' }, content: [{ type: 'tool-call', id: ToolCallId('c4'), name: 'web_fetch', arguments: '{"url":"https://example.edu.cn/list3.htm"}' }] }
+        }
+        return { finishReason: { kind: 'stop' }, content: [{ type: 'text', text: 'done' }] }
+      },
+    })
+
+    const answer = await ctx.agentLoop.run('check pages and image', {
+      provider: 'mock',
+      model: 'm',
+      maxRounds: 6,
+      advisorInterval: 0,
+    })
+    assert.equal(answer, 'done')
+    assert.deepEqual(seenToolOutputs.filter((t) => t.includes('监控打断') || t.includes('监控巡检')), [])
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('WebSearchService parallel mode returns early after grace window when one provider stalls', async () => {
+  const ctx = new Context()
+  try {
+    await ctx.plugin(WebSearchService, {
+      provider: 'fast1',
+      fallback: 'fast2',
+      strategy: 'parallel',
+      parallelGraceMs: 40,
+      parallelMaxWaitMs: 300,
+    })
+    ctx.webSearch.register({
+      name: 'fast1',
+      async search() {
+        return [{ title: 'A', url: 'https://a.example/1', snippet: 'alpha', summary: 'alpha' }]
+      },
+    })
+    ctx.webSearch.register({
+      name: 'fast2',
+      async search() {
+        return [{ title: 'B', url: 'https://b.example/2', snippet: 'beta', summary: 'beta' }]
+      },
+    })
+    ctx.webSearch.register({
+      name: 'slow',
+      async search() {
+        await new Promise((r) => { const t = setTimeout(r, 2_000); t.unref?.() })
+        return [{ title: 'C', url: 'https://c.example/3', snippet: 'gamma', summary: 'gamma' }]
+      },
+    })
+
+    const t0 = Date.now()
+    const res = await ctx.webSearch.searchDetailed({ query: 'test', count: 6, strategy: 'parallel' })
+    const elapsed = Date.now() - t0
+    assert.ok(elapsed < 500, `expected early return under 500ms, got ${elapsed}ms`)
+    assert.equal(res.results.length, 2)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
 test('makeScrubber redacts the temporary model key and proxy credentials', () => {
   const scrub = makeScrubber('secret-key-123', {
     HTTPS_PROXY: 'http://runner:proxy-token-456@127.0.0.1:44405',

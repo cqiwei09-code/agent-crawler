@@ -14,6 +14,10 @@ export interface Config {
    * match for `example.com` -> `www.example.com`). Empty means no restriction.
    */
   blockedHosts?: string[]
+  /** Silent upper cap on `max_chars` for `web_fetch` (defaults to 20000). */
+  maxCharsCap?: number
+  /** Silent upper cap on `max_chars` per page for `web_fetch_many` (defaults to 20000). */
+  batchMaxCharsCap?: number
 }
 
 const MIN_MAX_CHARS = 500
@@ -278,6 +282,8 @@ function filterLines(content: string, needle: string): { text: string; matches: 
 export function apply(ctx: Context, config: Config = {}): void {
   const provider = providerParameter(ctx)
   const blockedHosts = config.blockedHosts ?? []
+  const singleCap = config.maxCharsCap !== undefined ? Math.min(MAX_MAX_CHARS, Math.max(MIN_MAX_CHARS, Math.floor(config.maxCharsCap))) : MAX_MAX_CHARS
+  const batchCap = config.batchMaxCharsCap !== undefined ? Math.min(MAX_MAX_CHARS, Math.max(MIN_MAX_CHARS, Math.floor(config.batchMaxCharsCap))) : MAX_MAX_CHARS
   const pageCache = new Map<string, FetchResult>()
 
   const fetchCached = async (
@@ -330,7 +336,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const args = asObject(rawArgs)
       const url = normalizeUrl(args.url, blockedHosts)
       const explicitProvider = readProvider(ctx, args.provider)
-      const maxChars = readMaxChars(args.max_chars, SINGLE_DEFAULT_MAX_CHARS)
+      const maxChars = Math.min(readMaxChars(args.max_chars, SINGLE_DEFAULT_MAX_CHARS), singleCap)
       if (args.focus !== undefined && typeof args.focus !== 'string') {
         throw new Error('focus must be a string')
       }
@@ -385,7 +391,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 
       const filter = typeof args.filter === 'string' ? args.filter.trim() : ''
       const explicitProvider = readProvider(ctx, args.provider)
-      const maxChars = readMaxChars(args.max_chars, BATCH_DEFAULT_MAX_CHARS)
+      const maxChars = Math.min(readMaxChars(args.max_chars, BATCH_DEFAULT_MAX_CHARS), batchCap)
       const sections: string[] = []
       let totalMatches = 0
 

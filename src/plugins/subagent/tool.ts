@@ -59,6 +59,7 @@ export interface SubagentPluginConfig {
   softDeadlineMs?: number
   hardTimeoutMs?: number
   concurrency?: number
+  toolConcurrency?: number
 }
 
 interface SubtaskSpec {
@@ -127,6 +128,7 @@ export function apply(ctx: Context, config: SubagentPluginConfig = {}): void {
   const softDeadlineMs = config.softDeadlineMs ?? DEFAULT_SOFT_DEADLINE_MS
   const hardTimeoutMs = config.hardTimeoutMs ?? DEFAULT_HARD_TIMEOUT_MS
   const concurrency = config.concurrency ?? SUBTASK_CONCURRENCY
+  const toolConcurrency = config.toolConcurrency
 
   ctx.effect(() => ctx.tools.register({
     name: 'research_subtasks',
@@ -192,6 +194,7 @@ export function apply(ctx: Context, config: SubagentPluginConfig = {}): void {
             systemPromptOverride: SUBAGENT_SYSTEM_PROMPT,
             excludeTools: ['research_subtasks'],
             maxRounds,
+            ...(toolConcurrency === undefined ? {} : { toolConcurrency }),
             deadlineMs: started + softDeadlineMs,
             synthesizeOnLimit: true,
             compactHistory: true,

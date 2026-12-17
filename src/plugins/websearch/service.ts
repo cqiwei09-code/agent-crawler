@@ -17,6 +17,10 @@ export interface Config {
   fallback?: string
   /** How auto searches combine providers. Defaults to `cascade`. */
   strategy?: SearchStrategy
+  /** Grace window (ms) to wait for stragglers once >=2 parallel providers finish. Defaults to 1500. */
+  parallelGraceMs?: number
+  /** Maximum total wait (ms) in parallel mode once at least 1 provider has results. Defaults to 6000. */
+  parallelMaxWaitMs?: number
 }
 
 interface ProviderScore {
@@ -135,12 +139,16 @@ export class WebSearchService extends Service {
   private readonly provider: string
   private readonly fallback: string
   private readonly strategy: SearchStrategy
+  private readonly parallelGraceMs: number
+  private readonly parallelMaxWaitMs: number
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'webSearch')
     this.provider = config.provider ?? 'deepseek'
     this.fallback = config.fallback ?? 'none'
     this.strategy = config.strategy ?? 'cascade'
+    this.parallelGraceMs = config.parallelGraceMs ?? 1_500
+    this.parallelMaxWaitMs = config.parallelMaxWaitMs ?? 6_000
   }
 
   /** Optional: the preset may omit the memory plugin. */
@@ -329,34 +337,71 @@ export class WebSearchService extends Service {
     strategy: SearchStrategy
     contributions: Array<{ provider: string; count: number }>
   }> {
-    const settled = await Promise.allSettled(names.map(async (name) => {
-      const backend = this.providers.get(name)
-      if (backend === undefined) return { name, results: [] as SearchResult[] }
-      const startedAt = performance.now()
-      try {
-        const results = await backend.search(request)
-        const quality = qualityOf(request.query, results, request.count)
-        this.recordSuccess(name, quality)
-        await this.memory()?.record(MEMORY_TOOL, name, category, {
-          useful: quality >= QUALITY_THRESHOLD,
-          latencyMs: performance.now() - startedAt,
-        })
-        return { name, results }
-      } catch (error) {
-        this.recordFailure(name)
-        await this.memory()?.recordFailure(MEMORY_TOOL, name, category, performance.now() - startedAt)
-        throw error
-      }
-    }))
-
     const byProvider = new Map<string, SearchResult[]>()
     let lastError: unknown
-    settled.forEach((outcome, index) => {
-      const name = names[index] as string
-      if (outcome.status === 'fulfilled') {
-        byProvider.set(name, outcome.value.results)
-      } else {
-        lastError = outcome.reason
+    let settledCount = 0
+    let usefulCount = 0
+
+    await new Promise<void>((resolve) => {
+      if (names.length === 0) {
+        resolve()
+        return
+      }
+      let done = false
+      let graceTimer: ReturnType<typeof setTimeout> | undefined
+      let maxTimer: ReturnType<typeof setTimeout> | undefined
+
+      const finish = (): void => {
+        if (done) return
+        done = true
+        if (graceTimer !== undefined) clearTimeout(graceTimer)
+        if (maxTimer !== undefined) clearTimeout(maxTimer)
+        resolve()
+      }
+
+      if (names.length > 1 && this.parallelMaxWaitMs > 0) {
+        maxTimer = setTimeout(() => {
+          if (byProvider.size > 0) finish()
+        }, this.parallelMaxWaitMs)
+        maxTimer.unref?.()
+      }
+
+      for (const name of names) {
+        const backend = this.providers.get(name)
+        if (backend === undefined) {
+          byProvider.set(name, [])
+          settledCount++
+          if (settledCount === names.length) finish()
+          continue
+        }
+        const startedAt = performance.now()
+        void backend.search(request).then(async (results) => {
+          const quality = qualityOf(request.query, results, request.count)
+          this.recordSuccess(name, quality)
+          await this.memory()?.record(MEMORY_TOOL, name, category, {
+            useful: quality >= QUALITY_THRESHOLD,
+            latencyMs: performance.now() - startedAt,
+          })
+          if (!done) {
+            byProvider.set(name, results)
+            if (results.length > 0) usefulCount++
+            settledCount++
+            if (settledCount === names.length) {
+              finish()
+            } else if (names.length > 1 && usefulCount >= 2 && graceTimer === undefined && this.parallelGraceMs >= 0) {
+              graceTimer = setTimeout(finish, this.parallelGraceMs)
+              graceTimer.unref?.()
+            }
+          }
+        }).catch(async (error) => {
+          this.recordFailure(name)
+          await this.memory()?.recordFailure(MEMORY_TOOL, name, category, performance.now() - startedAt)
+          if (!done) {
+            lastError = error
+            settledCount++
+            if (settledCount === names.length) finish()
+          }
+        })
       }
     })
 

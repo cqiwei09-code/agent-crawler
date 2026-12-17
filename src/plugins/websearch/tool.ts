@@ -102,13 +102,20 @@ function formatResults(results: readonly SearchResult[]): string {
   }).join('\n\n')
 }
 
+/** Optional configuration for the web_search tool plugin. */
+export interface Config {
+  /** Silent upper cap on `count` (defaults to 50). */
+  maxCount?: number
+}
+
 /** Register the model-facing `web_search` tool. */
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, config: Config = {}): void {
   const provider = providerParameter(ctx)
+  const maxCount = config.maxCount !== undefined ? Math.min(50, Math.max(1, Math.floor(config.maxCount))) : 50
 
   ctx.effect(() => ctx.tools.register({
     name: 'web_search',
-    description: 'Search the web for candidate sources. Results are leads; use web_fetch to read and verify pages. auto prefers providers with better recent results; switch provider when results are missing or irrelevant.',
+    description: 'Search the web for candidate sources. Use web_fetch when snippets do not contain the complete answer or primary-page verification is needed. auto prefers providers with better recent results; switch provider when results are missing or irrelevant.',
     parameters: {
       type: 'object',
       properties: {
@@ -153,7 +160,7 @@ export function apply(ctx: Context): void {
       const strategy = readStrategy(args.strategy)
       const result = await ctx.webSearch.searchDetailed({
         query,
-        count: requested,
+        count: Math.min(requested, maxCount),
         ...(explicitProvider === undefined ? {} : { provider: explicitProvider }),
         ...(category === undefined ? {} : { category }),
         ...(strategy === undefined ? {} : { strategy }),

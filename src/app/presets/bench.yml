@@ -89,10 +89,16 @@ plugins:
 
   - id: tool-web-search
     name: tool-web-search
+    config:
+      maxCount: 7
 
   - id: tool-web-fetch
     name: tool-web-fetch
     config:
+      # Cap oversized model-requested slices while preserving enough room for
+      # dense tables and long primary articles.
+      maxCharsCap: 6000
+      batchMaxCharsCap: 3500
       # Block useless Jina proxy wrapper URLs; real targets such as Wikipedia
       # and web.archive.org stay allowed because Firecrawl fetches them remotely.
       blockedHosts:
@@ -102,9 +108,10 @@ plugins:
   - id: tool-subagent
     name: tool-subagent
     config:
-      # Run subtasks sequentially under bench to avoid nested HTTPS bursts and
-      # upstream 429s while keeping isolated deep-research capability intact.
-      concurrency: 1
+      # Run up to 2 subtasks concurrently with 1 tool at a time inside each,
+      # cutting multi-entity wall time in half while keeping peak HTTPS concurrency <= 2.
+      concurrency: 2
+      toolConcurrency: 1
 
   - id: tool-read-image
     name: tool-read-image

@@ -49,6 +49,8 @@ export interface RunOptions {
   maxRounds?: number
   /** Cap on concurrent tool executions within one assistant turn (unbounded when omitted). */
   toolConcurrency?: number
+  /** Round interval for periodic advisor checks; 0 disables periodic checks (defaults to 4). */
+  advisorInterval?: number
   /** Soft Unix-ms deadline after which no further tool rounds are started. */
   deadlineMs?: number
   /** When true, request one final tool-free synthesis answer upon hitting maxRounds or deadlineMs. */
@@ -109,8 +111,8 @@ const STALE_TOOL_TAIL = 100
 /** Read-only tools whose exact duplicate calls within one turn can be short-circuited. */
 const IDEMPOTENT_TOOLS = new Set(['web_search', 'web_fetch', 'web_fetch_many', 'read_file'])
 
-/** Error patterns indicating a host is blocking automated fetches (login wall / anti-bot / 403). */
-const BLOCKED_FETCH_PATTERN = /HTTP 40[13]\b|anti-bot|captcha|access denied|安全验证|登录/i
+/** Error patterns indicating a host is blocking automated fetches (login wall / anti-bot / 401/403/429). */
+const BLOCKED_FETCH_PATTERN = /HTTP 40[13]\b|HTTP 429\b|anti-bot|captcha|access denied|robot check|安全验证|验证码|登录/i
 
 /** Number of blocked fetches to the same host before tripping the per-turn circuit breaker. */
 const HOST_BLOCK_LIMIT = 2
@@ -129,9 +131,9 @@ const ADVISOR_INTERVAL = 4
  */
 const STALL_ADVISOR_PROMPT = `你是研究监控代理，独立复核主代理当前的检索进展。
 根据提供的「当前进展摘要」，给出 1～3 条具体的下一步建议（不超过 140 字）：
-- 若主代理停留在二级转载/评论文章，提醒其顺藤摸瓜回溯最早的一手出处（原始帖文/视频/公告/论文/本人自述或权威专访），并明确区分原创者与传播者；
-- 严禁建议重抓「已抓取 URL」列表里的页面；
-- 给出具体的下一条检索词/视角，或指出已有足够一手证据应立即收敛作答。
+- 若目标站点已触发 401/403/登录墙或搜索摘要已有一致结论，直接建议立即收敛作答，不要再死磕反爬站；
+- 若主代理停留在二级转载且一手公开来源可达，提醒其回溯最早的一手出处并区分原创者与传播者；
+- 严禁建议重抓「已抓取 URL」列表里的页面。
 只输出建议本身，不要解释。`
 
 /**
@@ -451,12 +453,36 @@ function foldJsonToolText(text: string): string | undefined {
   return undefined
 }
 
-/** Extract hostname from `web_fetch` arguments, if valid. */
+/** Multi-part public suffixes where the registrable domain has 3 labels. */
+const MULTI_PART_TLDS = new Set(['com.cn', 'edu.cn', 'gov.cn', 'org.cn', 'net.cn', 'co.uk', 'org.uk', 'ac.uk', 'co.jp', 'com.tw', 'edu.tw', 'com.hk'])
+
+/** Normalize a hostname to its registrable domain so subdomain hopping cannot bypass the breaker. */
+function registrableDomain(hostname: string): string {
+  const parts = hostname.toLowerCase().replace(/\.$/, '').split('.').filter(Boolean)
+  if (parts.length <= 2) return parts.join('.')
+  const lastTwo = parts.slice(-2).join('.')
+  if (MULTI_PART_TLDS.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join('.')
+  }
+  return lastTwo
+}
+
+/** Extract normalized domain from `web_fetch` arguments, if valid. */
 function fetchHostOf(rawArgs: string): string | undefined {
   try {
     const parsed = JSON.parse(rawArgs) as { url?: unknown }
     if (typeof parsed.url !== 'string') return undefined
-    return new URL(parsed.url).hostname.toLowerCase()
+    return registrableDomain(new URL(parsed.url).hostname)
+  } catch {
+    return undefined
+  }
+}
+
+/** Extract raw URL string from `web_fetch` arguments, if valid. */
+function fetchUrlOf(rawArgs: string): string | undefined {
+  try {
+    const parsed = JSON.parse(rawArgs) as { url?: unknown }
+    return typeof parsed.url === 'string' ? parsed.url.trim() : undefined
   } catch {
     return undefined
   }
@@ -763,18 +789,20 @@ export class AgentLoop extends Service {
             blockedHosts.set(host, (blockedHosts.get(host) ?? 0) + 1)
           }
         }
+        const urlBeforeFetch = call.name === 'web_fetch' ? fetchUrlOf(call.arguments) : undefined
+        const wasAlreadyFetched = urlBeforeFetch !== undefined && fetchedUrls.has(urlBeforeFetch)
         if (!isError && (call.name === 'web_fetch' || call.name === 'web_fetch_many')) {
           try {
             const parsed = JSON.parse(call.arguments) as { url?: unknown; urls?: unknown }
-            if (typeof parsed.url === 'string') fetchedUrls.add(parsed.url)
+            if (typeof parsed.url === 'string') fetchedUrls.add(parsed.url.trim())
             if (Array.isArray(parsed.urls)) {
-              for (const u of parsed.urls) if (typeof u === 'string') fetchedUrls.add(u)
+              for (const u of parsed.urls) if (typeof u === 'string') fetchedUrls.add(u.trim())
             }
           } catch {
             // Ignore malformed tool arguments when recording telemetry.
           }
         }
-        return { call, content, isError, preview }
+        return { call, content, isError, preview, wasAlreadyFetched }
       })
 
       // Detect "banging on the same wall": repeated queries, repeated hosts,
@@ -807,15 +835,20 @@ export class AgentLoop extends Service {
           recordSummaryTokens(summaries, seenSummaryTokens)
           if (!repeatedAngle && urls.length > 0 && addsNewContent) madeProgress = true
         } else if (outcome.call.name === 'web_fetch' || outcome.call.name === 'web_fetch_many') {
-          const host = hostOf(outcome.call.arguments)
-          if (host !== undefined) {
-            const hits = (hostHits.get(host) ?? 0) + 1
-            hostHits.set(host, hits)
-            // Third+ fetch of the same host in one turn is the same wall again.
-            if (hits >= 3) repeatedAngle = true
+          const substantial = outcome.preview.trim().length >= 80
+          if (outcome.wasAlreadyFetched) {
+            repeatedAngle = true
+          } else if (!substantial) {
+            const host = hostOf(outcome.call.arguments)
+            if (host !== undefined) {
+              const domain = registrableDomain(host)
+              const hits = (hostHits.get(domain) ?? 0) + 1
+              hostHits.set(domain, hits)
+              if (hits >= 3) repeatedAngle = true
+            }
           }
-          if (outcome.preview.trim().length >= 80) madeProgress = true
-        } else if (outcome.preview.trim().length >= 80) {
+          if (substantial && !outcome.wasAlreadyFetched) madeProgress = true
+        } else if (outcome.content.some((block) => block.type === 'image') || outcome.preview.trim().length >= 80) {
           madeProgress = true
         }
       }
@@ -835,10 +868,12 @@ export class AgentLoop extends Service {
       // - periodically, independent of the heuristic signals, so a search that
       //   keeps returning different pages but no useful evidence still gets a
       //   fresh perspective. Subagents skip this: their supervisor prunes them.
+      const advisorInterval = options.advisorInterval ?? ADVISOR_INTERVAL
       const periodicAdvisor = options.isSubagent !== true
+        && advisorInterval > 0
         && round > 1
         && round < maxRounds
-        && round % ADVISOR_INTERVAL === 0
+        && round % advisorInterval === 0
       const askAdvisor = options.isSubagent !== true && (shouldInjectPivot || periodicAdvisor)
       let advisorAdvice: string | undefined
       if (askAdvisor) {
