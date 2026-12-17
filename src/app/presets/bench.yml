@@ -3,8 +3,8 @@
 # Balances speed, token efficiency, accuracy and runner-proxy stability:
 # - Images are normalized to a 1.28M-pixel / 1440px long-edge budget to keep
 #   index cards crisp while roughly halving vision token cost.
-# - Search uses `cascade` (tavily -> serper -> deepseek) so high-quality leads
-#   return immediately without waiting for the slowest backend.
+# - Search uses `parallel` (tavily + serper + deepseek merged & deduplicated)
+#   so high-recall leads return in 1 round, cutting total LLM rounds and tokens.
 # - Fetch uses single-backend Firecrawl (`timeoutMs: 30000`, `fallbacks: []`)
 #   when FIRECRAWL_API_KEY is present, degrading cleanly to `http` only in
 #   zero-key environments. Avoiding multi-hop fetch fallbacks eliminates both
@@ -28,7 +28,7 @@ plugins:
     config:
       provider: tavily
       fallback: serper
-      strategy: cascade
+      strategy: parallel
 
   - id: web-search-tavily
     name: web-search-tavily
