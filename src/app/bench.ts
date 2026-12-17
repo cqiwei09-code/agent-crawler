@@ -237,6 +237,7 @@ export function adaptBenchPreset(
 
     if (entry.name === 'web-fetch-service') {
       const cfg = isRecord(entry.config) ? entry.config : {}
+      const explicitEmptyFallbacks = Array.isArray(cfg['fallbacks']) && cfg['fallbacks'].length === 0
       const rawFallbacks = Array.isArray(cfg['fallbacks']) ? cfg['fallbacks'] : []
       const preferred = [cfg['provider'], ...rawFallbacks, ...activeFetch]
         .filter((item): item is string => typeof item === 'string' && activeFetch.has(item))
@@ -246,7 +247,7 @@ export function adaptBenchPreset(
         config: {
           ...cfg,
           provider: unique[0] ?? 'http',
-          fallbacks: unique.slice(1),
+          fallbacks: explicitEmptyFallbacks ? [] : unique.slice(1),
         },
       }
     }
@@ -303,7 +304,7 @@ export async function runBench(
     process.stderr.write(`attachments: ${prepared.images.length} image(s), ${prepared.files.length} file(s)\n`)
   }
 
-  push({ turn: 1, role: 'user', content: prepared.prompt })
+  push({ turn: 1, role: 'user', content: scrub(prepared.prompt) })
 
   const turn = 1
   let answer: string

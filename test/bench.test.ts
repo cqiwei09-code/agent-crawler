@@ -100,16 +100,24 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
     DEEPSEEK_API_KEY: 'ds-test',
     TAVILY_API_KEY: 'tvly-test',
     SERPER_API_KEY: 'serp-test',
+    FIRECRAWL_API_KEY: 'fc-test',
   })
   const searchInFull = fullKey.plugins.find((p) => p.name === 'tool-web-search')
   const fetchSvcInFull = fullKey.plugins.find((p) => p.name === 'web-fetch-service')
   assert.equal(searchInFull?.disabled, undefined)
-  // Every keyed backend is enabled. firecrawl is absent only because this
-  // test env has no FIRECRAWL_API_KEY, so tavily leads and the remaining
-  // active backends follow in configured order.
+  // Single-backend Firecrawl in bench mode: no fallback chain when the key is set.
   assert.deepEqual(fetchSvcInFull?.config, {
-    provider: 'tavily',
-    fallbacks: ['serper', 'deepseek', 'http'],
+    provider: 'firecrawl',
+    fallbacks: [],
+  })
+
+  const noFirecrawl = adaptBenchPreset(raw, {
+    TAVILY_API_KEY: 'tvly-test',
+  })
+  const fetchSvcNoFc = noFirecrawl.plugins.find((p) => p.name === 'web-fetch-service')
+  assert.deepEqual(fetchSvcNoFc?.config, {
+    provider: 'http',
+    fallbacks: [],
   })
 })
 

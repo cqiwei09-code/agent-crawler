@@ -1,15 +1,15 @@
 # Harness Bench composition.
 #
-# Balances speed, token efficiency and accuracy:
+# Balances speed, token efficiency, accuracy and runner-proxy stability:
 # - Images are normalized to a 1.28M-pixel / 1440px long-edge budget to keep
 #   index cards crisp while roughly halving vision token cost.
 # - Search uses `cascade` (tavily -> serper -> deepseek) so high-quality leads
 #   return immediately without waiting for the slowest backend.
-# - Fetch goes through scraping APIs only: firecrawl (returns the Zhihu member
-#   API) -> tavily -> serper. The http backend stays disabled here because a
-#   direct agent -> target TLS session cannot be verified by the runner, and
-#   the deepseek backends stay disabled because their base URL is
-#   api.deepseek.com (docs/bench.md §3). standard.yml keeps both.
+# - Fetch uses single-backend Firecrawl (`timeoutMs: 30000`, `fallbacks: []`)
+#   when FIRECRAWL_API_KEY is present, degrading cleanly to `http` only in
+#   zero-key environments. Avoiding multi-hop fetch fallbacks eliminates both
+#   host-direct TLS failures on unreachable domains and abort-switch proxy
+#   races. `standard.yml` keeps the full multi-backend fetch chain.
 
 id: bench
 
@@ -52,41 +52,40 @@ plugins:
     name: web-fetch-service
     config:
       provider: firecrawl
-      fallbacks:
-        - tavily
-        - serper
-
-  - id: web-fetch-deepseek
-    name: web-fetch-deepseek
-    config:
-      apiKeyEnv: DEEPSEEK_API_KEY
-      baseURLEnv: DEEPSEEK_BASE_URL
-
-  - id: web-fetch-tavily
-    name: web-fetch-tavily
-    config:
-      apiKeyEnv: TAVILY_API_KEY
-      baseURLEnv: TAVILY_BASE_URL
-
-  - id: web-fetch-http
-    name: web-fetch-http
-
-  - id: web-fetch-serper
-    name: web-fetch-serper
-    config:
-      apiKeyEnv: SERPER_API_KEY
-      baseURLEnv: SERPER_SCRAPE_BASE_URL
-      # The bench MITM proxy drops idle connections early; a request that
-      # outlives it surfaces as "无法验证 HTTPS 连接" instead of a timeout.
-      timeoutMs: 8000
+      fallbacks: []
 
   - id: web-fetch-firecrawl
     name: web-fetch-firecrawl
     config:
       apiKeyEnv: FIRECRAWL_API_KEY
       baseURLEnv: FIRECRAWL_BASE_URL
-      # See web-fetch-serper: keep every scrape well under the proxy deadline.
-      timeoutMs: 8000
+      # Match a generous single-backend scrape timeout so pages finish cleanly
+      # without triggering mid-flight aborts on the runner MITM proxy.
+      timeoutMs: 30000
+
+  - id: web-fetch-http
+    name: web-fetch-http
+
+  - id: web-fetch-deepseek
+    name: web-fetch-deepseek
+    disabled: true
+    config:
+      apiKeyEnv: DEEPSEEK_API_KEY
+      baseURLEnv: DEEPSEEK_BASE_URL
+
+  - id: web-fetch-tavily
+    name: web-fetch-tavily
+    disabled: true
+    config:
+      apiKeyEnv: TAVILY_API_KEY
+      baseURLEnv: TAVILY_BASE_URL
+
+  - id: web-fetch-serper
+    name: web-fetch-serper
+    disabled: true
+    config:
+      apiKeyEnv: SERPER_API_KEY
+      baseURLEnv: SERPER_SCRAPE_BASE_URL
 
   - id: tool-web-search
     name: tool-web-search
@@ -94,18 +93,11 @@ plugins:
   - id: tool-web-fetch
     name: tool-web-fetch
     config:
-      # Unreachable from the bench host. Dialing one makes the runner's MITM
-      # proxy fail its TLS handshake, which it reports as "无法验证 HTTPS 连接"
-      # and terminates the task, so refuse them before any connection.
+      # Block useless Jina proxy wrapper URLs; real targets such as Wikipedia
+      # and web.archive.org stay allowed because Firecrawl fetches them remotely.
       blockedHosts:
         - r.jina.ai
         - s.jina.ai
-        - web.archive.org
-        - archive.org
-        - wikipedia.org
-        - duckduckgo.com
-        - google.com
-        - bing.com
 
   - id: tool-subagent
     name: tool-subagent
