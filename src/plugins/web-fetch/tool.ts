@@ -139,10 +139,30 @@ function safeSlice(text: string, end: number): string {
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end)
 }
 
-/** Strip inline base64 image payloads and redundant blank lines that waste tokens. */
+/**
+ * Strip inline base64 image payloads, Firecrawl base64 placeholders, and
+ * repeated blank-alt UI icons (e.g. 20x app-download badges) that otherwise
+ * consume the entire character budget before the real content starts.
+ * Unique content images stay intact so `read_image` can still inspect them.
+ */
 function cleanContent(content: string): string {
-  return content
+  const stripped = content
     .replace(/!\[[^\]]*\]\(data:image\/[^)\s]+\)/gi, '')
+    .replace(/!\[[^\]]*\]\(<Base64-Image-Removed>\)/gi, '')
+
+  const blankImgCounts = new Map<string, number>()
+  for (const match of stripped.matchAll(/!\[\]\(([^)\s]+)\)/g)) {
+    const url = match[1] ?? ''
+    if (url !== '') blankImgCounts.set(url, (blankImgCounts.get(url) ?? 0) + 1)
+  }
+
+  const deduped = blankImgCounts.size === 0
+    ? stripped
+    : stripped.replace(/!\[\]\(([^)\s]+)\)/g, (full, url: string) =>
+        (blankImgCounts.get(url) ?? 0) >= 2 ? '' : full,
+      )
+
+  return deduped
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }

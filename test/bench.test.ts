@@ -790,6 +790,38 @@ test('WebSearchService parallel mode returns early after grace window when one p
   }
 })
 
+test('web_fetch strips base64 placeholders and repeated blank-alt icons while keeping unique images', async () => {
+  const ctx = new Context()
+  try {
+    await ctx.plugin(ToolRegistry)
+    const { WebFetchService } = await import('../src/plugins/web-fetch/service.ts')
+    await ctx.plugin(WebFetchService, { provider: 'mock', fallbacks: [] })
+    const iconSpam = '![](https://cdn.example/get_app.png)'.repeat(20)
+    const base64Spam = '![](<Base64-Image-Removed>)'.repeat(10)
+    ctx.webFetch.register({
+      name: 'mock',
+      async fetch(req) {
+        return {
+          url: req.url,
+          title: 'Profile',
+          content: `${iconSpam}${base64Spam}\n# Real Profile\nIP属地：四川\n![](https://cdn.example/poster-unique.jpg)`,
+          provider: 'mock',
+        }
+      },
+    })
+    const webFetchTool = await import('../src/plugins/web-fetch/tool.ts')
+    await ctx.plugin(webFetchTool)
+
+    const out = String(await ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://example.com/u/1' })))
+    assert.ok(!out.includes('Base64-Image-Removed'))
+    assert.ok(!out.includes('get_app.png'))
+    assert.ok(out.includes('IP属地：四川'))
+    assert.ok(out.includes('poster-unique.jpg'))
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
 test('makeScrubber redacts the temporary model key and proxy credentials', () => {
   const scrub = makeScrubber('secret-key-123', {
     HTTPS_PROXY: 'http://runner:proxy-token-456@127.0.0.1:44405',
