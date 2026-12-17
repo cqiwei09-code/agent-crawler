@@ -1,8 +1,11 @@
-import { isRetryableFetchError } from './types.ts'
+import { FetchError, isRetryableFetchError } from './types.ts'
 import type { FetchBackend, FetchRequest, FetchResult } from './types.ts'
 
 /** Plain-text content shorter than this is treated as potentially incomplete, so the chain continues. */
 const MIN_COMPLETE_CHARS = 800
+
+/** Consecutive 401/403 target rejections before stopping the fallback chain early. */
+const AUTH_BLOCK_STOP_LIMIT = 2
 
 /** Whether `content` is a complete JSON payload (for example an official API response). */
 function isValidJsonPayload(content: string): boolean {
@@ -33,21 +36,24 @@ function isValidJsonPayload(content: string): boolean {
 export class FallbackFetchBackend implements FetchBackend {
   readonly name = 'fallback'
   private readonly backends: readonly FetchBackend[]
+  private readonly minCompleteChars: number
 
-  constructor(backends: readonly FetchBackend[]) {
+  constructor(backends: readonly FetchBackend[], minCompleteChars = MIN_COMPLETE_CHARS) {
     this.backends = backends
+    this.minCompleteChars = minCompleteChars
   }
 
   async fetch(request: FetchRequest): Promise<FetchResult> {
     let lastError: unknown
     let shortest: FetchResult | undefined
+    let authBlockCount = 0
 
     for (const [index, backend] of this.backends.entries()) {
       const isLast = index === this.backends.length - 1
       try {
         const result = await backend.fetch(request)
         const trimmed = result.content.trim()
-        if (trimmed.length >= MIN_COMPLETE_CHARS || isValidJsonPayload(trimmed)) return result
+        if (trimmed.length >= this.minCompleteChars || isValidJsonPayload(trimmed)) return result
         // Keep the longest short result; a later backend may still be complete.
         if (shortest === undefined || result.content.length > shortest.content.length) {
           shortest = result
@@ -56,6 +62,10 @@ export class FallbackFetchBackend implements FetchBackend {
       } catch (error) {
         if (!isRetryableFetchError(error)) throw error
         lastError = error
+        if (error instanceof FetchError && (error.status === 401 || error.status === 403)) {
+          authBlockCount++
+          if (authBlockCount >= AUTH_BLOCK_STOP_LIMIT) break
+        }
         if (isLast) throw error
       }
     }

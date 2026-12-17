@@ -32,11 +32,14 @@ import { registerAttachedImages } from '../tools/read-image.ts'
 import { BENCH_PRESET_FILE, loadPresetFile } from './preset-loader.ts'
 import { resolvePresetPlugin } from './preset-resolver.ts'
 
-/** Soft deadline (100s) leaving ample margin before the platform's 180s hard kill. */
-const SOFT_DEADLINE_MS = 100_000
+/** Soft deadline (110s) leaving ample margin before the platform's 180s hard kill. */
+const SOFT_DEADLINE_MS = 110_000
+
+/** Hard outer abort timeout (162s) so a hung call never triggers a 180s runner SIGKILL without <hb_result>. */
+const HARD_DEADLINE_MS = 162_000
 
 /** Maximum tool-call rounds per bench task before final synthesis. */
-const BENCH_MAX_ROUNDS = 11
+const BENCH_MAX_ROUNDS = 14
 
 /** Per-tool result preview cap in `trace.jsonl` (well below the 4 MiB trace limit). */
 const TRACE_RESULT_MAX_CHARS = 1_200
@@ -68,6 +71,7 @@ interface UsageTotals {
 
 /** Arguments accepted by the agent run: progress hooks plus attached images. */
 interface BenchRunOptions {
+  signal?: AbortSignal
   images?: readonly import('../core/llm/index.ts').ImageAttachmentRef[]
   maxRounds?: number
   toolConcurrency?: number
@@ -348,13 +352,14 @@ export async function runBench(
 
   try {
     answer = await agent.run(prepared.prompt, {
+      signal: AbortSignal.timeout(HARD_DEADLINE_MS),
       images: prepared.images,
       maxRounds: BENCH_MAX_ROUNDS,
       toolConcurrency: 2,
       advisorInterval: 0,
       deadlineMs: started + SOFT_DEADLINE_MS,
       synthesizeOnLimit: true,
-      compactHistory: true,
+      compactHistory: false,
       onUsage: (usage) => {
         usageTotals.inputTokens += usage.inputTokens
         usageTotals.outputTokens += usage.outputTokens

@@ -1,6 +1,7 @@
 import { readFile as readFileAsync, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { extractPdfContent } from '../plugins/web-fetch/http.ts'
 
 /** Cordis plugin name used by diagnostics. */
 export const name = 'tool-read-file'
@@ -39,7 +40,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   ctx.effect(() => ctx.tools.register({
     name: 'read_file',
-    description: 'Read a UTF-8 text file inside the workspace. Returns numbered lines; use offset and limit for long files.',
+    description: 'Read a UTF-8 text file or PDF file inside the workspace. Returns numbered lines; use offset and limit for long files.',
     parameters: {
       type: 'object',
       properties: {
@@ -86,10 +87,20 @@ export function apply(ctx: Context, config: Config = {}): void {
 
       const info = await stat(targetReal)
       if (!info.isFile()) throw new Error(`not a file: ${requestedPath}`)
-      if (info.size > 5 * 1024 * 1024) throw new Error(`file is too large (${info.size} bytes): ${requestedPath}`)
+      const isPdfPath = targetReal.toLowerCase().endsWith('.pdf')
+      const maxBytes = isPdfPath ? 10 * 1024 * 1024 : 5 * 1024 * 1024
+      if (info.size > maxBytes) throw new Error(`file is too large (${info.size} bytes): ${requestedPath}`)
 
-      const content = await readFileAsync(targetReal, 'utf8')
-      if (content.includes('\u0000')) throw new Error(`not a text file: ${requestedPath}`)
+      const rawBytes = await readFileAsync(targetReal)
+      const isPdfBytes = rawBytes.byteLength >= 5 && rawBytes.subarray(0, 5).toString('latin1') === '%PDF-'
+      let content: string
+      if (isPdfPath || isPdfBytes) {
+        const extracted = await extractPdfContent(new Uint8Array(rawBytes))
+        content = extracted.title ? `# ${extracted.title}\n\n${extracted.content}` : extracted.content
+      } else {
+        content = rawBytes.toString('utf8')
+        if (content.includes('\u0000')) throw new Error(`not a text file: ${requestedPath}`)
+      }
 
       const lines = content.split(/\r?\n/)
       const offset = typeof args.offset === 'number' ? Math.max(1, Math.floor(args.offset)) : 1

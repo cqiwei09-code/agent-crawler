@@ -54,6 +54,7 @@ plugins:
     name: web-fetch-service
     config:
       provider: firecrawl
+      minCompleteChars: 400
       fallbacks:
         - tavily
         - serper
@@ -102,7 +103,7 @@ plugins:
     config:
       # Cap oversized model-requested slices while preserving enough room for
       # dense tables and long primary articles.
-      maxCharsCap: 12000
+      maxCharsCap: 20000
       batchMaxCharsCap: 4000
       # Block useless Jina proxy wrapper URLs; real targets such as Wikipedia
       # and web.archive.org stay allowed because cloud APIs fetch them remotely.

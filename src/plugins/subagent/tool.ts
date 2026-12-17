@@ -133,7 +133,7 @@ export function apply(ctx: Context, config: SubagentPluginConfig = {}): void {
   ctx.effect(() => ctx.tools.register({
     name: 'research_subtasks',
     description:
-      'Preferred first-round tool whenever a prompt asks about >=2 independent entities, papers, talks, people, or sub-questions. Spawns 2–4 supervised research subagents in parallel (each in an isolated clean session with a 4-round cap and automatic stall pruning) and returns only their distilled facts + primary source URLs, keeping raw page dumps out of the main context. Do NOT use for single-target lookups.',
+      'Preferred first-round tool whenever a prompt asks about >=2 independent entities, papers, talks, people, or sub-questions. Spawns 2–4 supervised research subagents in parallel (each in an isolated clean session with a 3-round cap and automatic stall pruning) and returns only their distilled facts + primary source URLs, keeping raw page dumps out of the main context. Do NOT use for single-target lookups.',
     parameters: {
       type: 'object',
       properties: {
@@ -197,7 +197,7 @@ export function apply(ctx: Context, config: SubagentPluginConfig = {}): void {
             ...(toolConcurrency === undefined ? {} : { toolConcurrency }),
             deadlineMs: started + softDeadlineMs,
             synthesizeOnLimit: true,
-            compactHistory: true,
+            compactHistory: false,
             abortOnStall: true,
             onToolCall: () => {
               toolCalls++

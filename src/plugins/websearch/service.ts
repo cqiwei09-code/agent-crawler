@@ -36,6 +36,29 @@ const FAILURE_PENALTY = 0.15
 const COVERAGE_TARGET = 10
 const SUMMARY_TARGET = 160
 
+const TRACKING_PARAMS = new Set(['spm', 'from', 'ref', 'fbclid', 'gclid'])
+
+/** Canonicalize a URL for parallel search deduplication (strip hash, trailing slash, tracking params). */
+function normalizeSearchUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  try {
+    const parsed = new URL(trimmed)
+    parsed.hash = ''
+    for (const key of [...parsed.searchParams.keys()]) {
+      const lower = key.toLowerCase()
+      if (lower.startsWith('utm_') || TRACKING_PARAMS.has(lower)) {
+        parsed.searchParams.delete(key)
+      }
+    }
+    parsed.searchParams.sort()
+    const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : parsed.pathname
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}${parsed.search}`
+  } catch {
+    return trimmed.toLowerCase().replace(/\/+$/, '')
+  }
+}
+
 /** Hostname of a valid http(s) URL, or an empty string. */
 function httpHost(value: string): string {
   try {
@@ -420,7 +443,7 @@ export class WebSearchService extends Service {
         if (results === undefined) continue
         const result = results[index]
         if (result === undefined) continue
-        const key = result.url.trim().toLowerCase()
+        const key = normalizeSearchUrl(result.url)
         if (key !== '' && seen.has(key)) continue
         if (key !== '') seen.add(key)
         merged.push(result)

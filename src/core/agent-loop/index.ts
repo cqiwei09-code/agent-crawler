@@ -112,7 +112,7 @@ const STALE_TOOL_TAIL = 100
 const IDEMPOTENT_TOOLS = new Set(['web_search', 'web_fetch', 'web_fetch_many', 'read_file'])
 
 /** Error patterns indicating a host is blocking automated fetches (login wall / anti-bot / 401/403/429). */
-const BLOCKED_FETCH_PATTERN = /HTTP 40[13]\b|HTTP 429\b|anti-bot|captcha|access denied|robot check|安全验证|验证码|登录/i
+const BLOCKED_FETCH_PATTERN = /HTTP 40[13]\b|HTTP 429\b|anti-bot|captcha|access denied|robot check|login required|安全验证|验证码|请登录|扫码登录|登录后查看|立即登录/i
 
 /** Number of blocked fetches to the same host before tripping the per-turn circuit breaker. */
 const HOST_BLOCK_LIMIT = 2
@@ -143,10 +143,11 @@ const STALL_ADVISOR_PROMPT = `你是研究监控代理，独立复核主代理�
  * Returns undefined when the call fails; callers fall back to a generic notice.
  */
 async function requestStallAdvice(
-  llm: { complete: (request: any) => Promise<{ message: { content: readonly ContentBlock[] } }> },
+  llm: { complete: (request: any) => Promise<{ message: { content: readonly ContentBlock[] }; usage?: TokenUsage }> },
   route: { provider: string; model: string },
   summary: string,
   signal?: AbortSignal,
+  onUsage?: (usage: TokenUsage) => void,
 ): Promise<string | undefined> {
   try {
     const result = await llm.complete({
@@ -161,6 +162,7 @@ async function requestStallAdvice(
       ],
       ...(signal === undefined ? {} : { signal }),
     })
+    if (result.usage !== undefined) onUsage?.(result.usage)
     const text = result.message.content
       .filter((block: ContentBlock): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
       .map((block: Extract<ContentBlock, { type: 'text' }>) => block.text)
@@ -253,7 +255,7 @@ function queriesAreSimilar(left: string, right: string): boolean {
   if (a.size === 0 || b.size === 0) return false
   let shared = 0
   for (const term of a) if (b.has(term)) shared++
-  return shared / (a.size + b.size - shared) >= 0.35
+  return shared / (a.size + b.size - shared) >= 0.55
 }
 
 /** Read the `query` argument of one tool call. */
@@ -748,6 +750,13 @@ export class AgentLoop extends Service {
       // calls (for example several read_image or web_fetch calls) would
       // otherwise serialize, and the model already asked for all of them.
       // Logs are still appended in call order, so replay stays deterministic.
+      const toolSignal = options.deadlineMs !== undefined
+        ? (() => {
+            const budgetMs = Math.max(12_000, options.deadlineMs + 25_000 - Date.now())
+            const budget = AbortSignal.timeout(budgetMs)
+            return options.signal ? AbortSignal.any([options.signal, budget]) : budget
+          })()
+        : options.signal
       const outcomes = await mapBounded(calls, options.toolConcurrency, async (call) => {
         options.onToolCall?.(call.name, call.arguments, call.id)
         parentCtx?.onSubagentTool?.onCall?.(options.subagentLabel ?? "subagent", call.name, call.arguments, call.id)
@@ -779,7 +788,7 @@ export class AgentLoop extends Service {
         let isError = false
         let preview = ''
         try {
-          const output = await this.ctx.tools.execute(call.name, call.arguments, options.signal)
+          const output = await this.ctx.tools.execute(call.name, call.arguments, toolSignal)
           if (signature !== undefined) seenCalls.add(signature)
           if (typeof output === 'string') {
             content = [{ type: 'text', text: output }]
@@ -823,7 +832,9 @@ export class AgentLoop extends Service {
       let repeatedAngle = false
       for (const outcome of outcomes) {
         const dup = outcome.preview.startsWith('[已在本轮执行过')
-        const blocked = outcome.call.name === 'web_fetch' && BLOCKED_FETCH_PATTERN.test(outcome.preview)
+        const blocked = outcome.call.name === 'web_fetch'
+          && outcome.preview.length < 1_500
+          && BLOCKED_FETCH_PATTERN.test(outcome.preview)
         if (outcome.isError || dup || blocked) continue
 
         if (outcome.call.name === 'web_search') {
@@ -863,7 +874,7 @@ export class AgentLoop extends Service {
           madeProgress = true
         }
       }
-      stallStreak = madeProgress && !repeatedAngle ? 0 : stallStreak + 1
+      stallStreak = madeProgress ? 0 : stallStreak + 1
       const hitStall = stallStreak >= STALL_ROUND_LIMIT
       const shouldPruneSubagent = hitStall && options.abortOnStall === true
       const shouldInjectPivot = hitStall && options.abortOnStall !== true && round < maxRounds
@@ -893,6 +904,7 @@ export class AgentLoop extends Service {
           route,
           stallSummary(round, maxRounds, question, recentQueries, fetchedUrls, outcomes),
           options.signal,
+          reportUsage,
         )
       }
       for (let i = 0; i < outcomes.length; i++) {

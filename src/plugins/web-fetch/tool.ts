@@ -213,11 +213,27 @@ export function focusContent(content: string, focus: string): { text: string; ma
   }
 }
 
+/** Extract up to 6 unique http(s) Markdown image URLs from omitted page tail. */
+function omittedImageHint(tail: string): string {
+  const urls: string[] = []
+  const seen = new Set<string>()
+  for (const match of tail.matchAll(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/gi)) {
+    const url = match[1]
+    if (url && !seen.has(url)) {
+      seen.add(url)
+      urls.push(url)
+      if (urls.length >= 6) break
+    }
+  }
+  return urls.length > 0 ? `\n[omitted images: ${urls.join(' , ')}]` : ''
+}
+
 /** Truncate page text and make the cut visible to the model. */
 function clip(content: string, maxChars: number): string {
-  return content.length > maxChars
-    ? `${safeSlice(content, maxChars)}\n[text truncated at ${maxChars} chars]`
-    : content
+  if (content.length <= maxChars) return content
+  const head = safeSlice(content, maxChars)
+  const hint = omittedImageHint(content.slice(head.length))
+  return `${head}\n[text truncated at ${maxChars} chars]${hint}`
 }
 
 /** Format one fetch result for the model. */
@@ -305,6 +321,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const singleCap = config.maxCharsCap !== undefined ? Math.min(MAX_MAX_CHARS, Math.max(MIN_MAX_CHARS, Math.floor(config.maxCharsCap))) : MAX_MAX_CHARS
   const batchCap = config.batchMaxCharsCap !== undefined ? Math.min(MAX_MAX_CHARS, Math.max(MIN_MAX_CHARS, Math.floor(config.batchMaxCharsCap))) : MAX_MAX_CHARS
   const pageCache = new Map<string, FetchResult>()
+  const inFlight = new Map<string, Promise<FetchResult>>()
 
   const fetchCached = async (
     url: string,
@@ -314,17 +331,24 @@ export function apply(ctx: Context, config: Config = {}): void {
     const key = `${explicitProvider ?? 'auto'}\0${url}`
     const hit = pageCache.get(key)
     if (hit !== undefined) return hit
-    const result = await ctx.webFetch.fetch({
+    const pending = inFlight.get(key)
+    if (pending !== undefined) return pending
+    const promise = ctx.webFetch.fetch({
       url,
       ...(explicitProvider === undefined ? {} : { provider: explicitProvider }),
       ...(signal === undefined ? {} : { signal }),
+    }).then((result) => {
+      if (pageCache.size >= PAGE_CACHE_LIMIT) {
+        const oldest = pageCache.keys().next().value
+        if (oldest !== undefined) pageCache.delete(oldest)
+      }
+      pageCache.set(key, result)
+      return result
+    }).finally(() => {
+      inFlight.delete(key)
     })
-    if (pageCache.size >= PAGE_CACHE_LIMIT) {
-      const oldest = pageCache.keys().next().value
-      if (oldest !== undefined) pageCache.delete(oldest)
-    }
-    pageCache.set(key, result)
-    return result
+    inFlight.set(key, promise)
+    return promise
   }
 
   ctx.effect(() => ctx.tools.register({

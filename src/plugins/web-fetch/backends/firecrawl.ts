@@ -95,9 +95,9 @@ export class FirecrawlFetchBackend implements FetchBackend {
           // silently alter what we send to the model.
           onlyMainContent: true,
           blockAds: true,
-          // Server-side timeout below the client's 60s so the request does not
-          // keep running after we have already given up.
-          timeout: 50_000,
+          // Keep Firecrawl's server-side timeout below our client abort signal
+          // (50s at the 60s default; scales down cleanly when timeoutMs is tighter).
+          timeout: Math.max(5_000, Math.min(50_000, this.timeoutMs - 3_000)),
         }),
         signal,
       })
@@ -148,7 +148,7 @@ export class FirecrawlFetchBackend implements FetchBackend {
       throw new FetchError(
         `Firecrawl target returned HTTP ${targetStatus}: ${target.toString()}`,
         targetStatus,
-        true,
+        targetStatus !== 404 && targetStatus !== 410,
       )
     }
 

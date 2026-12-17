@@ -94,7 +94,7 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   const searchInZero = zeroKey.plugins.find((p) => p.name === 'tool-web-search')
   const fetchSvcInZero = zeroKey.plugins.find((p) => p.name === 'web-fetch-service')
   assert.equal(searchInZero?.disabled, true)
-  assert.deepEqual(fetchSvcInZero?.config, { provider: 'http', fallbacks: [] })
+  assert.deepEqual(fetchSvcInZero?.config, { provider: 'http', minCompleteChars: 400, fallbacks: [] })
 
   const fullKey = adaptBenchPreset(raw, {
     DEEPSEEK_API_KEY: 'ds-test',
@@ -110,6 +110,7 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   // back it up on 429 rate limits, while host-direct http stays disabled.
   assert.deepEqual(fetchSvcInFull?.config, {
     provider: 'firecrawl',
+    minCompleteChars: 400,
     fallbacks: ['tavily', 'serper', 'deepseek'],
   })
   assert.equal(httpInFull?.disabled, true)
@@ -121,6 +122,7 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   const httpInNoFc = noFirecrawl.plugins.find((p) => p.name === 'web-fetch-http')
   assert.deepEqual(fetchSvcNoFc?.config, {
     provider: 'tavily',
+    minCompleteChars: 400,
     fallbacks: [],
   })
   assert.equal(httpInNoFc?.disabled, true)
@@ -901,4 +903,183 @@ test('makeScrubber redacts the temporary model key and proxy credentials', () =>
   assert.ok(!out.includes('proxy-token-456'))
   assert.ok(!out.includes('ticket=abc'))
   assert.ok(out.includes('[redacted]'))
+})
+
+test('FallbackFetchBackend honors custom minCompleteChars and stops early after 2 consecutive 403s', async () => {
+  const { FetchError } = await import('../src/plugins/web-fetch/types.ts')
+  const calls: string[] = []
+  const shortOk = new FallbackFetchBackend([
+    {
+      name: 'first',
+      async fetch(req) {
+        calls.push('first')
+        return { url: req.url, title: 'Short', content: 'A'.repeat(450) }
+      },
+    },
+    {
+      name: 'second',
+      async fetch(req) {
+        calls.push('second')
+        return { url: req.url, title: 'Long', content: 'B'.repeat(1200) }
+      },
+    },
+  ], 400)
+  const r1 = await shortOk.fetch({ url: 'https://example.com/notice' })
+  assert.deepEqual(calls, ['first'])
+  assert.equal(r1.content.length, 450)
+
+  const authCalls: string[] = []
+  const fourBackends = new FallbackFetchBackend(['b1', 'b2', 'b3', 'b4'].map((name) => ({
+    name,
+    async fetch() {
+      authCalls.push(name)
+      throw new FetchError(`${name} HTTP 403`, 403, true)
+    },
+  })), 400)
+  await assert.rejects(() => fourBackends.fetch({ url: 'https://zhihu.com/people/x' }), /403/)
+  assert.deepEqual(authCalls, ['b1', 'b2'])
+})
+
+test('FirecrawlFetchBackend scales server timeout with timeoutMs and treats target 404 as non-retryable', async () => {
+  const { FirecrawlFetchBackend } = await import('../src/plugins/web-fetch/backends/firecrawl.ts')
+  const { FetchError } = await import('../src/plugins/web-fetch/types.ts')
+  let seenBody: Record<string, unknown> | undefined
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => {
+      seenBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        success: true,
+        data: { markdown: '', metadata: { statusCode: 404 } },
+      }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  try {
+    const backend = new FirecrawlFetchBackend({
+      apiKey: 'fc-test',
+      baseURL: `http://127.0.0.1:${port}`,
+      timeoutMs: 15_000,
+    })
+    await assert.rejects(
+      () => backend.fetch({ url: 'https://example.com/missing' }),
+      (err: unknown) => err instanceof FetchError && err.status === 404 && err.retryable === false,
+    )
+    assert.equal(seenBody?.['timeout'], 12_000)
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+test('WebSearchService parallel dedup normalizes trailing slashes and tracking params', async () => {
+  const ctx = new Context()
+  try {
+    const { WebSearchService } = await import('../src/plugins/websearch/service.ts')
+    await ctx.plugin(WebSearchService, { provider: 'a', fallback: 'b', strategy: 'parallel' })
+    ctx.webSearch.register({
+      name: 'a',
+      async search() {
+        return [{ title: 'Page A', url: 'https://Example.com/post/?utm_source=x#top', snippet: 's1', summary: 's1' }]
+      },
+    })
+    ctx.webSearch.register({
+      name: 'b',
+      async search() {
+        return [
+          { title: 'Page A dup', url: 'https://example.com/post', snippet: 's1', summary: 's1' },
+          { title: 'Page B', url: 'https://example.com/other', snippet: 's2', summary: 's2' },
+        ]
+      },
+    })
+    const res = await ctx.webSearch.search({ query: 'example post', count: 5 })
+    assert.equal(res.length, 2)
+    assert.deepEqual(res.map((r) => r.title), ['Page A', 'Page B'])
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('AgentLoop does not false-stall on normal >1500-char Chinese pages containing "登录"', async () => {
+  const ctx = new Context()
+  const seenToolOutputs: string[] = []
+  let round = 0
+  try {
+    await ctx.plugin(LlmService)
+    ctx.llm.registerAdapter({
+      provider: 'mock',
+      async complete({ messages }) {
+        round++
+        for (const msg of messages) {
+          if (msg.role === 'tool') {
+            seenToolOutputs.push(msg.content.map((b) => (b.type === 'text' ? b.text : '')).join(''))
+          }
+        }
+        if (round <= 2) {
+          return {
+            content: [{
+              type: 'tool-call',
+              id: ToolCallId(`c${round}`),
+              name: 'web_fetch',
+              arguments: JSON.stringify({ url: `https://example.edu.cn/list${round}.htm` }),
+            }],
+            finishReason: { kind: 'tool-calls' },
+          }
+        }
+        return {
+          content: [{ type: 'text', text: '完成统计' }],
+          finishReason: { kind: 'stop' },
+        }
+      },
+    })
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(AgentLoop)
+    await ctx.plugin(AgentService, { provider: 'mock', model: 'mock-1' })
+    ctx.tools.register({
+      name: 'web_fetch',
+      description: 'mock fetch',
+      parameters: { type: 'object' },
+      async execute() {
+        return '导航：首页 | 登录 | 注册\n' + '2024-09-01 本科生课程安排通知正文。'.repeat(100)
+      },
+    })
+
+    const out = await ctx.agent.run('统计公告', { maxRounds: 6, advisorInterval: 0 })
+    assert.equal(out, '完成统计')
+    assert.equal(seenToolOutputs.filter((t) => t.includes('监控打断')).length, 0)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('web_fetch surfaces image URLs from the truncated tail when clipping a long page', async () => {
+  const ctx = new Context()
+  try {
+    const { WebFetchService } = await import('../src/plugins/web-fetch/service.ts')
+    const toolWebFetch = await import('../src/plugins/web-fetch/tool.ts')
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'mock', fallbacks: [] })
+    ctx.webFetch.register({
+      name: 'mock',
+      async fetch(req) {
+        return {
+          url: req.url,
+          title: 'Long Post',
+          content: 'Intro text. '.repeat(200) + '\n![](https://example.com/charts/compare_acc.png)\nTail.',
+        }
+      },
+    })
+    await ctx.plugin(toolWebFetch, { maxCharsCap: 1000 })
+
+    const out = await ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://example.com/post', max_chars: 600 }))
+    assert.equal(typeof out, 'string')
+    assert.match(out as string, /\[text truncated at 600 chars\]/)
+    assert.match(out as string, /compare_acc\.png/)
+  } finally {
+    await ctx.fiber.dispose()
+  }
 })

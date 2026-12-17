@@ -75,15 +75,33 @@ async function readLocal(root: string, requested: string): Promise<{ data: Buffe
   return { data: await readFileAsync(targetReal), name: targetReal }
 }
 
-/** Download one image URL with a size cap and timeout. */
+const BROWSER_IMAGE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+
+/** Download one image URL with a size cap, browser UA, and a 403 same-origin Referer retry. */
 async function readUrl(url: string, signal?: AbortSignal): Promise<{ data: Buffer; name: string }> {
   const timeout = AbortSignal.timeout(30_000)
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
-  const response = await fetch(url, {
+  const baseHeaders: Record<string, string> = {
+    'user-agent': BROWSER_IMAGE_UA,
+    accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+  }
+  let response = await fetch(url, {
     redirect: 'follow',
-    headers: { 'user-agent': 'AgentCrawler/0.1' },
+    headers: baseHeaders,
     signal: combined,
   })
+  if (response.status === 403) {
+    try {
+      const origin = new URL(url).origin
+      response = await fetch(url, {
+        redirect: 'follow',
+        headers: { ...baseHeaders, referer: `${origin}/` },
+        signal: combined,
+      })
+    } catch {
+      // Fall through to the original 403 error if URL parsing or retry fails.
+    }
+  }
   if (!response.ok) throw new Error(`image download failed: HTTP ${response.status} for ${url}`)
   const length = Number(response.headers.get('content-length') ?? '0')
   if (length > MAX_IMAGE_BYTES) throw new Error(`image is too large (${length} bytes): ${url}`)

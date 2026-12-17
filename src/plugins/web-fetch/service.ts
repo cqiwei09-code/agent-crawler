@@ -1,6 +1,6 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { FallbackFetchBackend } from './fallback.ts'
-import { FetchError } from './types.ts'
+import { FetchError, isRetryableFetchError } from './types.ts'
 import type { FetchBackend, FetchRequest, FetchResult } from './types.ts'
 import type { ToolMemoryService } from '../tool-memory/index.ts'
 
@@ -16,6 +16,8 @@ export interface Config {
   provider?: string
   /** Provider ids tried after a retryable failure, in order. */
   fallbacks?: string[]
+  /** Optional minimum chars to consider a fetched page complete before trying fallbacks. */
+  minCompleteChars?: number
 }
 
 /** Memory tool id used for provider experience. */
@@ -82,11 +84,13 @@ export class WebFetchService extends Service {
   private readonly providers = new Map<string, FetchBackend>()
   private readonly provider: string
   private readonly fallbacks: readonly string[]
+  private readonly minCompleteChars: number | undefined
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'webFetch')
     this.provider = config.provider ?? 'deepseek'
     this.fallbacks = config.fallbacks ?? []
+    this.minCompleteChars = config.minCompleteChars
   }
 
   /** Optional: the preset may omit the memory plugin. */
@@ -166,7 +170,7 @@ export class WebFetchService extends Service {
       try {
         return await this.observed(explicit.name, explicit, category).fetch(request)
       } catch (error) {
-        if (!(error instanceof FetchError) || error.status !== 429) throw error
+        if (!isRetryableFetchError(error)) throw error
         const backups: FetchBackend[] = []
         for (const name of this.order(category)) {
           if (name === explicit.name) continue
@@ -175,7 +179,7 @@ export class WebFetchService extends Service {
         }
         if (backups.length === 0) throw error
         const { provider: _ignored, ...rest } = request
-        return new FallbackFetchBackend(backups).fetch(rest)
+        return new FallbackFetchBackend(backups, this.minCompleteChars).fetch(rest)
       }
     }
 
@@ -194,7 +198,7 @@ export class WebFetchService extends Service {
     if (chain.length === 1) {
       return (chain[0] as FetchBackend).fetch(request)
     }
-    return new FallbackFetchBackend(chain).fetch(request)
+    return new FallbackFetchBackend(chain, this.minCompleteChars).fetch(request)
   }
 
   /** Provider counters for one category, sorted by effective rate. */

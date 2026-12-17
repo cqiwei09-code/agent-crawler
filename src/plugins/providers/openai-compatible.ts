@@ -57,6 +57,8 @@ interface WireUsage {
   total_tokens?: number
   prompt_cache_hit_tokens?: number
   prompt_cache_miss_tokens?: number
+  cache_read_input_tokens?: number
+  prompt_tokens_details?: { cached_tokens?: number }
   completion_tokens_details?: { reasoning_tokens?: number }
 }
 
@@ -246,6 +248,8 @@ function toUsage(usage: WireUsage | undefined): TokenUsage | undefined {
   if (!usage) return undefined
   const prompt = usage.prompt_tokens ?? 0
   const cacheRead = usage.prompt_cache_hit_tokens
+    ?? usage.prompt_tokens_details?.cached_tokens
+    ?? usage.cache_read_input_tokens
   const input = usage.prompt_cache_miss_tokens
     ?? (cacheRead === undefined ? prompt : Math.max(0, prompt - cacheRead))
   const reasoning = usage.completion_tokens_details?.reasoning_tokens
