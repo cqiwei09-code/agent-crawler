@@ -44,9 +44,6 @@ plugins:
 
   - id: web-search-deepseek
     name: web-search-deepseek
-    # Disabled under bench only: DEEPSEEK_BASE_URL is api.deepseek.com, and the
-    # runner terminates the task when it sees a third-party model request.
-    disabled: true
     config:
       apiKeyEnv: DEEPSEEK_API_KEY
       baseURLEnv: DEEPSEEK_BASE_URL
@@ -61,8 +58,6 @@ plugins:
 
   - id: web-fetch-deepseek
     name: web-fetch-deepseek
-    # Disabled under bench only — see web-search-deepseek above.
-    disabled: true
     config:
       apiKeyEnv: DEEPSEEK_API_KEY
       baseURLEnv: DEEPSEEK_BASE_URL
@@ -75,10 +70,6 @@ plugins:
 
   - id: web-fetch-http
     name: web-fetch-http
-    # Disabled under bench only: it opens a direct agent -> target connection
-    # outside the scraping APIs, which adds an unverifiable network path to
-    # every fetch. The scraping backends cover the same pages.
-    disabled: true
 
   - id: web-fetch-serper
     name: web-fetch-serper

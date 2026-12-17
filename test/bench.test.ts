@@ -104,13 +104,12 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   const searchInFull = fullKey.plugins.find((p) => p.name === 'tool-web-search')
   const fetchSvcInFull = fullKey.plugins.find((p) => p.name === 'web-fetch-service')
   assert.equal(searchInFull?.disabled, undefined)
-  // Under bench the deepseek backends (third-party model API) and the http
-  // backend (direct agent -> target TLS the runner cannot verify) stay
-  // disabled; firecrawl is absent only because this test env has no
-  // FIRECRAWL_API_KEY, so tavily leads and serper follows.
+  // Every keyed backend is enabled. firecrawl is absent only because this
+  // test env has no FIRECRAWL_API_KEY, so tavily leads and the remaining
+  // active backends follow in configured order.
   assert.deepEqual(fetchSvcInFull?.config, {
     provider: 'tavily',
-    fallbacks: ['serper'],
+    fallbacks: ['serper', 'deepseek', 'http'],
   })
 })
 
