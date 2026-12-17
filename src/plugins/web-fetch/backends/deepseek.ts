@@ -6,6 +6,8 @@ import type { FetchBackend, FetchRequest, FetchResult } from '../types.ts'
 export interface DeepSeekFetchConfig {
   apiKey?: string
   baseURL?: string
+  /** Per-request timeout in ms. Defaults to 30_000. */
+  timeoutMs?: number
 }
 
 interface WireResponse {
@@ -28,10 +30,12 @@ export class DeepSeekFetchBackend implements FetchBackend {
   readonly name = 'deepseek'
   private readonly apiKey: string | undefined
   private readonly baseURL: string
+  private readonly timeoutMs: number
 
   constructor(config: DeepSeekFetchConfig) {
     this.apiKey = config.apiKey
     this.baseURL = config.baseURL ?? 'https://api.deepseek.com'
+    this.timeoutMs = config.timeoutMs ?? 30_000
   }
 
   async fetch(request: FetchRequest): Promise<FetchResult> {
@@ -39,7 +43,7 @@ export class DeepSeekFetchBackend implements FetchBackend {
     const target = parseFetchUrl(request.url)
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/v1/tools/fetch`
-    const timeout = AbortSignal.timeout(30_000)
+    const timeout = AbortSignal.timeout(this.timeoutMs)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response
@@ -137,6 +141,7 @@ export function apply(ctx: Context, config: PluginConfig = {}): void {
   const backend = new DeepSeekFetchBackend({
     apiKey,
     ...(baseURL === undefined ? {} : { baseURL }),
+    ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
   })
   ctx.effect(() => ctx.webFetch.register(backend), 'webfetch:deepseek')
 }

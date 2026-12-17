@@ -163,7 +163,20 @@ export class WebFetchService extends Service {
       if (explicit === undefined) {
         throw new FetchError(`fetch provider not registered: ${request.provider}`, undefined, false)
       }
-      return this.observed(explicit.name, explicit, category).fetch(request)
+      try {
+        return await this.observed(explicit.name, explicit, category).fetch(request)
+      } catch (error) {
+        if (!(error instanceof FetchError) || error.status !== 429) throw error
+        const backups: FetchBackend[] = []
+        for (const name of this.order(category)) {
+          if (name === explicit.name) continue
+          const backend = this.providers.get(name)
+          if (backend !== undefined) backups.push(this.observed(name, backend, category))
+        }
+        if (backups.length === 0) throw error
+        const { provider: _ignored, ...rest } = request
+        return new FallbackFetchBackend(backups).fetch(rest)
+      }
     }
 
     const chain: FetchBackend[] = []

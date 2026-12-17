@@ -864,6 +864,33 @@ test('projectMessagesForLlm preserves recent tool-returned read_image blocks on 
   assert.equal(projected[2]?.content.some((b) => b.type === 'image'), true)
 })
 
+test('WebFetchService fails over to backup backends when an explicit provider returns 429', async () => {
+  const ctx = new Context()
+  try {
+    const { WebFetchService } = await import('../src/plugins/web-fetch/service.ts')
+    const { FetchError } = await import('../src/plugins/web-fetch/types.ts')
+    await ctx.plugin(WebFetchService, { provider: 'primary', fallbacks: ['backup'] })
+    ctx.webFetch.register({
+      name: 'primary',
+      async fetch() {
+        throw new FetchError('primary 429: Rate limit exceeded', 429, true)
+      },
+    })
+    ctx.webFetch.register({
+      name: 'backup',
+      async fetch(req) {
+        return { url: req.url, title: 'Backup', content: 'Recovered page body', provider: 'backup' }
+      },
+    })
+
+    const res = await ctx.webFetch.fetch({ url: 'https://example.com/list29.htm', provider: 'primary' })
+    assert.equal(res.provider, 'backup')
+    assert.equal(res.content, 'Recovered page body')
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
 test('makeScrubber redacts the temporary model key and proxy credentials', () => {
   const scrub = makeScrubber('secret-key-123', {
     HTTPS_PROXY: 'http://runner:proxy-token-456@127.0.0.1:44405',

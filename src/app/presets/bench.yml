@@ -64,7 +64,7 @@ plugins:
     config:
       apiKeyEnv: FIRECRAWL_API_KEY
       baseURLEnv: FIRECRAWL_BASE_URL
-      timeoutMs: 25000
+      timeoutMs: 15000
 
   - id: web-fetch-tavily
     name: web-fetch-tavily
@@ -77,13 +77,14 @@ plugins:
     config:
       apiKeyEnv: SERPER_API_KEY
       baseURLEnv: SERPER_SCRAPE_BASE_URL
-      timeoutMs: 25000
+      timeoutMs: 15000
 
   - id: web-fetch-deepseek
     name: web-fetch-deepseek
     config:
       apiKeyEnv: DEEPSEEK_API_KEY
       baseURLEnv: DEEPSEEK_BASE_URL
+      timeoutMs: 10000
 
   - id: web-fetch-http
     name: web-fetch-http
@@ -101,8 +102,8 @@ plugins:
     config:
       # Cap oversized model-requested slices while preserving enough room for
       # dense tables and long primary articles.
-      maxCharsCap: 6000
-      batchMaxCharsCap: 3500
+      maxCharsCap: 12000
+      batchMaxCharsCap: 4000
       # Block useless Jina proxy wrapper URLs; real targets such as Wikipedia
       # and web.archive.org stay allowed because cloud APIs fetch them remotely.
       blockedHosts:
