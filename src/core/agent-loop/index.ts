@@ -508,10 +508,21 @@ export function projectMessagesForLlm(
   const keepFullFrom = assistantIndices.length > FULL_TOOL_ROUNDS
     ? (assistantIndices[assistantIndices.length - FULL_TOOL_ROUNDS] ?? 0)
     : 0
-  const dropImages = round >= 3
+  const dropUserImages = round >= 3
+
+  // Preserve the latest 2 tool-returned images (e.g. from read_image) through
+  // subsequent rounds and final synthesis so the model never loses visual context.
+  const toolImageIndices: number[] = []
+  for (let index = 0; index < messages.length; index++) {
+    const msg = messages[index]
+    if (msg?.role === 'tool' && msg.content.some((block) => block.type === 'image')) {
+      toolImageIndices.push(index)
+    }
+  }
+  const keptToolImages = new Set(toolImageIndices.slice(-2))
 
   return messages.map((message, index) => {
-    if (dropImages && message.role === 'user' && message.content.some((block) => block.type === 'image')) {
+    if (dropUserImages && message.role === 'user' && message.content.some((block) => block.type === 'image')) {
       const kept = message.content.filter((block) => block.type !== 'image')
       return {
         ...message,
@@ -527,7 +538,7 @@ export function projectMessagesForLlm(
       const compacted: ContentBlock[] = []
       for (const block of message.content) {
         if (block.type === 'image') {
-          if (dropImages) {
+          if (!keptToolImages.has(index)) {
             changed = true
             continue
           }

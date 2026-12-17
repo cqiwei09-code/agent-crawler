@@ -36,7 +36,7 @@ import { resolvePresetPlugin } from './preset-resolver.ts'
 const SOFT_DEADLINE_MS = 100_000
 
 /** Maximum tool-call rounds per bench task before final synthesis. */
-const BENCH_MAX_ROUNDS = 10
+const BENCH_MAX_ROUNDS = 11
 
 /** Per-tool result preview cap in `trace.jsonl` (well below the 4 MiB trace limit). */
 const TRACE_RESULT_MAX_CHARS = 1_200

@@ -101,6 +101,7 @@ async function readUrl(url: string, signal?: AbortSignal): Promise<{ data: Buffe
  */
 export function apply(ctx: Context, config: Config = {}): void {
   const root = resolve(config.root ?? process.cwd())
+  const urlCache = new Map<string, { ref: ImageAttachmentRef; width: number; height: number; bytes: number }>()
 
   ctx.effect(() => ctx.tools.register({
     name: 'read_image',
@@ -130,7 +131,18 @@ export function apply(ctx: Context, config: Config = {}): void {
         ]
       }
 
-      const loaded = /^https?:\/\//i.test(value)
+      const isRemote = /^https?:\/\//i.test(value)
+      if (isRemote) {
+        const cached = urlCache.get(value)
+        if (cached !== undefined) {
+          return [
+            { type: 'text', text: `Image: ${value} (${cached.width}x${cached.height}, ${cached.bytes} bytes)` },
+            { type: 'image', attachment: cached.ref },
+          ]
+        }
+      }
+
+      const loaded = isRemote
         ? await readUrl(value, signal)
         : await readLocal(root, value)
 
@@ -146,6 +158,15 @@ export function apply(ctx: Context, config: Config = {}): void {
         mediaType,
         name: value,
       })
+
+      if (isRemote && urlCache.size < 30) {
+        urlCache.set(value, {
+          ref,
+          width: ref.width ?? 0,
+          height: ref.height ?? 0,
+          bytes: ref.bytes ?? loaded.data.byteLength,
+        })
+      }
 
       // Return the image block itself so the model sees the picture in this
       // turn; the text block carries the reference for the log and the model.

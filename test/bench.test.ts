@@ -822,6 +822,45 @@ test('web_fetch strips base64 placeholders and repeated blank-alt icons while ke
   }
 })
 
+test('projectMessagesForLlm preserves recent tool-returned read_image blocks on later rounds', () => {
+  const userImg = {
+    attachmentId: AttachmentId(`sha256:${'1'.repeat(64)}`),
+    mediaType: 'image/png' as const,
+  }
+  const toolImg = {
+    attachmentId: AttachmentId(`sha256:${'2'.repeat(64)}`),
+    mediaType: 'image/png' as const,
+  }
+  const messages = [
+    createUserMessage({
+      content: [{ type: 'text', text: 'check image' }, { type: 'image', attachment: userImg }],
+      source: { kind: 'user' },
+    }),
+    createAssistantMessage({
+      content: [{ type: 'tool-call', id: ToolCallId('c1'), name: 'read_image', arguments: '{"path":"https://a/b.png"}' }],
+      source: { provider: 'mock', model: 'm' },
+    }),
+    createToolResultMessage({
+      callId: ToolCallId('c1'),
+      content: [{ type: 'text', text: 'Image: https://a/b.png (500x300)' }, { type: 'image', attachment: toolImg }],
+    }),
+    createAssistantMessage({
+      content: [{ type: 'tool-call', id: ToolCallId('c2'), name: 'web_search', arguments: '{"query":"verify"}' }],
+      source: { provider: 'mock', model: 'm' },
+    }),
+    createToolResultMessage({
+      callId: ToolCallId('c2'),
+      content: [{ type: 'text', text: 'search result' }],
+    }),
+  ]
+
+  const projected = projectMessagesForLlm(messages, 8)
+  // Initial user image is still dropped on round 3+
+  assert.equal(projected[0]?.content.some((b) => b.type === 'image'), false)
+  // Tool-returned read_image block stays visible so the model does not forget it on synthesis
+  assert.equal(projected[2]?.content.some((b) => b.type === 'image'), true)
+})
+
 test('makeScrubber redacts the temporary model key and proxy credentials', () => {
   const scrub = makeScrubber('secret-key-123', {
     HTTPS_PROXY: 'http://runner:proxy-token-456@127.0.0.1:44405',
