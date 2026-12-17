@@ -25,7 +25,7 @@ import { FallbackFetchBackend } from '../src/plugins/web-fetch/fallback.ts'
 import { focusContent } from '../src/plugins/web-fetch/tool.ts'
 import { WebSearchService } from '../src/plugins/websearch/service.ts'
 import * as readImageTool from '../src/tools/read-image.ts'
-import { adaptBenchPreset, inferBenchModel, runBench, type TraceLine } from '../src/app/bench.ts'
+import { adaptBenchPreset, inferBenchModel, makeScrubber, runBench, type TraceLine } from '../src/app/bench.ts'
 import { preparePrompt } from '../src/app/bench-attachments.ts'
 import { parseCli } from '../src/app/cli.ts'
 import { BENCH_PRESET_FILE, loadPresetFile } from '../src/app/preset-loader.ts'
@@ -632,4 +632,16 @@ test('AgentLoop deduplicates identical read-only tool calls and trips circuit br
   } finally {
     await ctx.fiber.dispose()
   }
+})
+
+test('makeScrubber redacts the temporary model key and proxy credentials', () => {
+  const scrub = makeScrubber('secret-key-123', {
+    HTTPS_PROXY: 'http://runner:proxy-token-456@127.0.0.1:44405',
+  })
+  const text = 'Bearer secret-key-123 via runner:proxy-token-456 and https://x/a.png?ticket=abc'
+  const out = scrub(text)
+  assert.ok(!out.includes('secret-key-123'))
+  assert.ok(!out.includes('proxy-token-456'))
+  assert.ok(!out.includes('ticket=abc'))
+  assert.ok(out.includes('[redacted]'))
 })

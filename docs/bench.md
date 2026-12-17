@@ -48,10 +48,25 @@ Runner 跑的是 **MITM 代理**：解密所有 HTTPS 流量检查，用临时 C
 > 检测到**第三方大模型请求**时终止本题 Agent 和受管理的子进程，不交卷。
 > **搜索和网页抓取可以正常使用。**
 
-- 只能调用 `--baseurl` 指定的模型；
+- 只能调用 `--baseurl` 指定的模型，且路径必须与该 `--baseurl` 同源：
+  `POST <base>/chat/completions`、`POST <base>/responses` 或 `POST <base>/messages`
+  （兼容旧版无 `/chat/completions` 的 `<base>` 根路径）；
+- 只能使用本题下发的 `--key`；请求头里的 Bearer 凭据必须与本题凭据一致；
 - `web_search` / `web_fetch` 的外部 API 是允许的；
 - 但 bench preset 里不应把某个搜索/抓取后端配成会调用模型 API 的地址
   （例如把 `api.deepseek.com` 当成抓取后端时，要确认它不会被判为模型请求）。
+
+### 3.1 泄露检测（新版 Runner 新增）
+
+- **临时凭据泄露**：Agent 的 stdout、stderr、轨迹、答案或产物中出现本题 `--key`
+  或临时代理凭据（`runner:<token>@127.0.0.1:<port>`）时，Runner 报
+  「Agent 输出包含临时代理凭据，已停止提交」，本题不交卷；
+- **第三方大模型请求**：检测到对非本题 `--baseurl` 的模型请求时终止本题，
+  文案为「检测到环境存在作弊风险，发现第三方大模型请求」。
+
+因此 `src/app/bench.ts` 会在写 stdout、trace、timing 和日志前统一用
+`makeScrubber` 脱敏：把 `--key`、代理用户名/密码和带签名的附件链接替换为
+`[redacted]`。
 
 ## 4. 输出格式
 
@@ -112,6 +127,11 @@ UTF-8，每行一个完整对象：
 | 轨迹文件 / 转换后的轨迹数组 | 各 4 MiB |
 | 文件数 / 原始大小合计 | 100 个 / 12 MiB |
 | stdout（含日志和标记）/ 提交请求 | 各 24 MiB |
+| 模型请求 JSON 请求体（未压缩） | 12 MiB，且必须是未压缩 JSON |
+| Agent stderr | 8 KiB（超出会被截断） |
+
+Runner 版本以 `harness-bench --version` 为准（当前 `3e6b2dd06eeb99f8`），
+平台文档入口：`https://bench.ainami.tech:3072/#docs/agent`。
 
 ## 8. Runner 命令
 
@@ -131,7 +151,10 @@ harness-bench --version                                    # 查看版本
 - `--resume` **必须用同名 Agent**（文件名与开跑时一致，目录可换）；
 - 每账号只能绑定一台设备；
 - 自动化运行可设 `HARNESS_BENCH_ALLOW_INSPECTION=1`（不会传给 Agent）；
-- `HARNESS_BENCH_HOME` 指定 Runner 缓存目录。
+- `HARNESS_BENCH_HOME` 指定 Runner 缓存目录；
+- 平台文档（`#docs/agent`）说明：单题时限通常 600s、上传单独计时最多 300s
+  且临时故障最多重试 3 次；本仓库的 `websearch-bench@v1` 单题时限为 180s，
+  由 `SOFT_DEADLINE_MS = 115_000` 提前收尾。
 
 ## 9. 判分状态与用量标记
 

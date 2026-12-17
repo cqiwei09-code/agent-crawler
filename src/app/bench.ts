@@ -87,14 +87,48 @@ function safeSlice(text: string, end: number): string {
 }
 
 /** Parse one tool-call argument string into an object for the trace. */
-function argsOf(raw: string): Record<string, unknown> {
+function argsOf(raw: string, scrub: (text: string) => string): Record<string, unknown> {
   try {
-    const parsed: unknown = JSON.parse(scrubSignedUrls(raw))
+    const parsed: unknown = JSON.parse(scrub(raw))
     return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
       : {}
   } catch {
-    return { raw: scrubSignedUrls(raw) }
+    return { raw: scrub(raw) }
+  }
+}
+
+/**
+ * Build a scrubber for bench output, logs and trace.
+ *
+ * The runner rejects output that leaks the temporary model key or its MITM
+ * proxy credentials (`runner:<token>@127.0.0.1:<port>`). Signed attachment
+ * URLs are scrubbed too, as the bench spec requires.
+ */
+export function makeScrubber(key: string, env: NodeJS.ProcessEnv = process.env): (text: string) => string {
+  const secrets = new Set<string>()
+  const trimmedKey = key.trim()
+  if (trimmedKey !== '') secrets.add(trimmedKey)
+  for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) {
+    const value = env[name]?.trim()
+    if (!value) continue
+    try {
+      const proxy = new URL(value)
+      if (proxy.username !== '' || proxy.password !== '') {
+        const user = decodeURIComponent(proxy.username)
+        const pass = decodeURIComponent(proxy.password)
+        secrets.add(`${user}:${pass}`)
+        if (pass !== '') secrets.add(pass)
+      }
+    } catch {
+      // Ignore malformed proxy env values; they cannot be used as secrets.
+    }
+  }
+  const list = [...secrets].sort((a, b) => b.length - a.length)
+  return (text) => {
+    let out = scrubSignedUrls(text)
+    for (const secret of list) out = out.split(secret).join('[redacted]')
+    return out
   }
 }
 
@@ -250,6 +284,7 @@ export async function runBench(
   historyFile?: string,
 ): Promise<number> {
   guardStdPipes()
+  const scrub = makeScrubber(options.key, process.env)
   const started = Date.now()
   const trace: TraceLine[] = []
   let seq = 0
@@ -311,7 +346,7 @@ export async function runBench(
           turn,
           role: 'tool',
           name,
-          arguments: argsOf(args),
+          arguments: argsOf(args, scrub),
           result: '',
         })
         pendingTools.set(callId, record)
@@ -321,15 +356,15 @@ export async function runBench(
           ?? trace.find((item) => item.role === 'tool' && item.result === '')
         pendingTools.delete(callId)
         if (target !== undefined) {
-          target.result = safeSlice(scrubSignedUrls(result), TRACE_RESULT_MAX_CHARS)
+          target.result = safeSlice(scrub(result), TRACE_RESULT_MAX_CHARS)
           target.end_time = Math.max(target.time, Date.now())
         }
       },
     } satisfies BenchRunOptions)
-    answer = scrubSignedUrls(answer)
+    answer = scrub(answer)
     push({ turn, role: 'assistant', content: answer })
   } catch (error) {
-    const message = scrubSignedUrls(error instanceof Error ? error.message : String(error))
+    const message = scrub(error instanceof Error ? error.message : String(error))
     process.stderr.write(`agent error: ${message}\n`)
     for (const pending of pendingTools.values()) {
       if (pending.result === '') pending.result = `ERROR: ${message}`
@@ -345,7 +380,7 @@ export async function runBench(
   const elapsedMs = Date.now() - started
   const summary = {
     time: new Date().toISOString(),
-    prompt: prepared.prompt.slice(0, 200),
+    prompt: scrub(prepared.prompt).slice(0, 200),
     elapsedMs,
     rounds,
     toolCalls,
