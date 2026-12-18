@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { AgentService } from '../src/core/agent/index.ts'
-import { AgentLoop, projectMessagesForLlm } from '../src/core/agent-loop/index.ts'
+import { AgentLoop, projectMessagesAtCheckpoints, projectMessagesForLlm } from '../src/core/agent-loop/index.ts'
 import {
   LlmService,
   ToolCallId,
@@ -1373,4 +1373,69 @@ test('AgentLoop allows explicit provider retry on previously fetched URL and nev
   } finally {
     await ctx.fiber.dispose()
   }
+})
+
+test('projectMessagesAtCheckpoints freezes prefix across R1-R4 and R5-R8, folds stale searches and >4500c fetches, and keeps <=4500c pages intact', async () => {
+  const {
+    createSystemMessage,
+    createUserMessage,
+    createAssistantMessage,
+    createToolResultMessage,
+  } = await import('../src/core/llm/index.ts')
+
+  const longSearch = Array.from({ length: 5 }, (_, idx) => (
+    `${idx + 1}. Result Title ${idx + 1}\n   URL: https://example.com/item/${idx + 1}\n   Date: 2026-10-01\n   Summary: Detailed snippet number ${idx + 1} with lots of context words repeated to exceed threshold.`
+  )).join('\n\n')
+  const normalFetch = 'URL: https://example.com/list\nTitle: Notices\n\n' + '2024-09-01 Notice entry line.\n'.repeat(80) // ~2500 chars <= 4500
+  const hugeFetch = 'URL: https://example.com/huge\nTitle: Huge\n\n' + 'Paragraph content block. '.repeat(350) // ~8800 chars > 4500
+
+  const makeRound = (n: number, toolName: string, output: string) => ([
+    createAssistantMessage({
+      content: [{ type: 'tool-call', id: ToolCallId(`tc-${n}`), name: toolName, arguments: '{}' }],
+      source: { kind: 'model', provider: 'mock', model: 'mock-1' },
+    }),
+    createToolResultMessage({
+      callId: ToolCallId(`tc-${n}`),
+      content: [{ type: 'text', text: output }],
+      isError: false,
+    }),
+  ])
+
+  const messages = [
+    createSystemMessage('sys'),
+    createUserMessage({ content: [{ type: 'text', text: 'q' }], source: { kind: 'user' } }),
+    ...makeRound(1, 'web_search', longSearch),
+    ...makeRound(2, 'web_fetch', normalFetch),
+    ...makeRound(3, 'web_fetch', hugeFetch),
+    ...makeRound(4, 'web_search', longSearch),
+    ...makeRound(5, 'web_fetch', normalFetch),
+  ]
+
+  // Rounds 1-4: zero mutation
+  const r4 = projectMessagesAtCheckpoints(messages, 4)
+  assert.deepEqual(r4, messages)
+
+  // Round 5 (checkpoint 1, cutoff = round 3): compacts R1-R3 only
+  const r5 = projectMessagesAtCheckpoints(messages, 5)
+  const r1ToolText = (r5[3]!.content[0] as { text: string }).text
+  const r2ToolText = (r5[5]!.content[0] as { text: string }).text
+  const r3ToolText = (r5[7]!.content[0] as { text: string }).text
+  const r4ToolText = (r5[9]!.content[0] as { text: string }).text
+
+  assert.match(r1ToolText, /\[历史搜索索引已压缩\]/)
+  assert.match(r1ToolText, /https:\/\/example\.com\/item\/1/)
+  assert.ok(r1ToolText.length < longSearch.length)
+  // Normal primary page (<= 4500c) stays 100% untouched!
+  assert.equal(r2ToolText, normalFetch)
+  // Oversized fetch (> 4500c) is trimmed cleanly to head + tail
+  assert.match(r3ToolText, /\[历史长页已折叠中间/)
+  assert.ok(r3ToolText.length < hugeFetch.length)
+  // Round 4 search is NOT compacted yet at R5
+  assert.equal(r4ToolText, longSearch)
+
+  // Rounds 6-8: exact same projected prefix as R5 (KV cache preserved!)
+  const r6 = projectMessagesAtCheckpoints(messages, 6)
+  const r8 = projectMessagesAtCheckpoints(messages, 8)
+  assert.deepEqual(r6, r5)
+  assert.deepEqual(r8, r5)
 })

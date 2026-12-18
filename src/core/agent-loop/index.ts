@@ -60,6 +60,15 @@ export interface RunOptions {
   preserveCacheOnSynthesis?: boolean
   /** When true, fold stale tool outputs (>1 round old) and drop initial images from round 3+ in the LLM request view. */
   compactHistory?: boolean
+  /**
+   * Context compaction mode:
+   * - 'none': keep full history (default when compactHistory is false/omitted).
+   * - 'sliding': legacy per-round folding (selected when compactHistory is true).
+   * - 'checkpoint': KV-cache-friendly tiered compaction at discrete round checkpoints (R5 & R9):
+   *   folds stale web_search signposts to compact 1-line digests, trims only oversized (>4500c)
+   *   stale fetches while keeping normal primary pages untouched, and retains the latest 2 tool images.
+   */
+  historyCompaction?: 'none' | 'sliding' | 'checkpoint'
   /** Optional specialized system prompt (used by isolated research subagents). */
   systemPromptOverride?: string
   /** Tool names excluded from this turn's schema (prevents subagent recursion). */
@@ -535,6 +544,135 @@ function fetchManyHostsOf(rawArgs: string): string[] {
   }
 }
 
+/** Checkpoint thresholds for KV-cache-friendly tiered compaction. */
+const CHECKPOINT_FETCH_THRESHOLD = 4_500
+const CHECKPOINT_FETCH_HEAD = 2_200
+const CHECKPOINT_FETCH_TAIL = 1_000
+const CHECKPOINT_SEARCH_SUMMARY_CHARS = 65
+
+/** Compress one `web_search` tool output into compact 1-line digests preserving title, short fact, and URL. */
+function compactSearchToolText(text: string): string {
+  const entries = text.split(/\n\n(?=\d+\.\s)/)
+  const lines: string[] = []
+  for (const entry of entries) {
+    const firstLine = entry.split('\n')[0]?.trim() ?? ''
+    if (!/^\d+\.\s/.test(firstLine)) continue
+    const urlMatch = /^\s*URL:\s*(\S+)/m.exec(entry)
+    const sumMatch = /^\s*Summary:\s*(.+)/m.exec(entry)
+    const rawSummary = sumMatch?.[1]?.replace(/\s*\[summary truncated\]$/, '').trim() ?? ''
+    const summary = rawSummary.length > CHECKPOINT_SEARCH_SUMMARY_CHARS
+      ? `${safeSliceStart(rawSummary, CHECKPOINT_SEARCH_SUMMARY_CHARS)}…`
+      : rawSummary
+    const url = urlMatch?.[1] ?? ''
+    lines.push(`${firstLine}${summary ? ` — ${summary}` : ''}${url ? ` [${url}]` : ''}`)
+  }
+  if (lines.length === 0) return text
+  return `[历史搜索索引已压缩]\n${lines.join('\n')}`
+}
+
+/**
+ * KV-cache-friendly tiered context projection at discrete checkpoints.
+ *
+ * Unlike per-round sliding compaction (which mutates the prompt prefix every turn
+ * and destroys KV caching), this projection freezes the compaction boundary at
+ * two discrete checkpoints:
+ * - Rounds 1–4: zero compaction (100% prefix stability).
+ * - Rounds 5–8: compact tool outputs from rounds 1–3 only (prefix stays frozen across R5–R8).
+ * - Rounds 9+: compact tool outputs from rounds 1–7 only (prefix stays frozen across R9+ & synthesis).
+ *
+ * Tiered retention preserves primary evidence:
+ * - `web_search` signposts fold to compact 1-line title + summary-head + URL indexes.
+ * - Normal primary pages (`web_fetch` / `web_fetch_many` <= 4500 chars) stay 100% intact;
+ *   only oversized (> 4500 chars) dumps trim to head (2200) + tail (1000) or compact JSON.
+ * - The latest 2 tool-returned images (`read_image`) stay visible; older extra images drop.
+ */
+export function projectMessagesAtCheckpoints(
+  messages: readonly Message[],
+  round: number,
+): Message[] {
+  const compactUpToRound = round >= 9 ? 7 : (round >= 5 ? 3 : 0)
+  if (compactUpToRound === 0) return [...messages]
+
+  const assistantIndices: number[] = []
+  const toolNameByCallId = new Map<string, string>()
+  for (let index = 0; index < messages.length; index++) {
+    const msg = messages[index]
+    if (msg?.role === 'assistant') {
+      assistantIndices.push(index)
+      for (const block of msg.content) {
+        if (block.type === 'tool-call') {
+          toolNameByCallId.set(String(block.id), block.name)
+        }
+      }
+    }
+  }
+  if (assistantIndices.length <= compactUpToRound) return [...messages]
+  const cutoffIndex = assistantIndices[compactUpToRound] ?? 0
+
+  // Keep the latest 2 tool-returned images intact across checkpoints.
+  const toolImageIndices: number[] = []
+  for (let index = 0; index < messages.length; index++) {
+    const msg = messages[index]
+    if (msg?.role === 'tool' && msg.content.some((block) => block.type === 'image')) {
+      toolImageIndices.push(index)
+    }
+  }
+  const keptToolImages = new Set(toolImageIndices.slice(-2))
+
+  return messages.map((message, index) => {
+    if (message.role !== 'tool' || index >= cutoffIndex) return message
+    const toolName = toolNameByCallId.get(String(message.toolCallId)) ?? ''
+    let changed = false
+    const compacted: ContentBlock[] = []
+
+    for (const block of message.content) {
+      if (block.type === 'image') {
+        if (!keptToolImages.has(index)) {
+          changed = true
+          continue
+        }
+        compacted.push(block)
+        continue
+      }
+
+      if (block.type === 'text') {
+        if (toolName === 'web_search' && block.text.length > 500) {
+          const digest = compactSearchToolText(block.text)
+          if (digest.length < block.text.length) {
+            changed = true
+            compacted.push({ type: 'text', text: digest })
+            continue
+          }
+        } else if (
+          (toolName === 'web_fetch' || toolName === 'web_fetch_many')
+          && block.text.length > CHECKPOINT_FETCH_THRESHOLD
+        ) {
+          changed = true
+          const foldedJson = foldJsonToolText(block.text)
+          if (foldedJson !== undefined) {
+            compacted.push({ type: 'text', text: foldedJson })
+            continue
+          }
+          const omitted = block.text.length - CHECKPOINT_FETCH_HEAD - CHECKPOINT_FETCH_TAIL
+          compacted.push({
+            type: 'text',
+            text: `${safeSliceStart(block.text, CHECKPOINT_FETCH_HEAD)}\n...[历史长页已折叠中间 ${omitted} 字符]...\n${safeSliceTail(block.text, CHECKPOINT_FETCH_TAIL)}`,
+          })
+          continue
+        }
+      }
+
+      compacted.push(block)
+    }
+
+    if (!changed) return message
+    return {
+      ...message,
+      content: compacted.length > 0 ? compacted : [{ type: 'text', text: '[历史工具输出已压缩]' }],
+    }
+  })
+}
+
 /**
  * Project derived session messages into a compact request view for the LLM.
  *
@@ -764,16 +902,21 @@ export class AgentLoop extends Service {
     let totalSearchCalls = 0
     let roundsWithoutNewFetch = 0
     const maxRounds = options.maxRounds ?? MAX_ROUNDS
+    let lastExecutedRound = 1
     for (let round = 1; round <= maxRounds; round++) {
       options.signal?.throwIfAborted()
       if (round > 1 && options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
         break
       }
+      lastExecutedRound = round
 
       const derived = session.deriveMessages()
-      const messages = options.compactHistory === true
-        ? projectMessagesForLlm(derived, round)
-        : derived
+      const compactionMode = options.historyCompaction ?? (options.compactHistory === true ? 'sliding' : 'none')
+      const messages = compactionMode === 'checkpoint'
+        ? projectMessagesAtCheckpoints(derived, round)
+        : compactionMode === 'sliding'
+          ? projectMessagesForLlm(derived, round)
+          : derived
 
       const result = await this.ctx.llm.complete({
         provider: route.provider,
@@ -1085,9 +1228,14 @@ export class AgentLoop extends Service {
         source: { kind: 'user' },
       }), { surfaceOp: 'append' })
       const derived = session.deriveMessages()
-      const messages = options.compactHistory === true
-        ? projectMessagesForLlm(derived, maxRounds + 1)
-        : derived
+      const compactionMode = options.historyCompaction ?? (options.compactHistory === true ? 'sliding' : 'none')
+      // Reuse the last executed round's checkpoint so final synthesis does not cross a new checkpoint boundary and break KV cache!
+      const synthesisRound = Math.min(maxRounds, lastExecutedRound)
+      const messages = compactionMode === 'checkpoint'
+        ? projectMessagesAtCheckpoints(derived, synthesisRound)
+        : compactionMode === 'sliding'
+          ? projectMessagesForLlm(derived, maxRounds + 1)
+          : derived
       let synthesis = await this.ctx.llm.complete({
         provider: route.provider,
         model: route.model,

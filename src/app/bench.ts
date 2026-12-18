@@ -80,6 +80,7 @@ interface BenchRunOptions {
   synthesizeOnLimit?: boolean
   preserveCacheOnSynthesis?: boolean
   compactHistory?: boolean
+  historyCompaction?: 'none' | 'sliding' | 'checkpoint'
   excludeTools?: readonly string[]
   onToolCall?: (name: string, argumentsJson: string, callId: string) => void
   onToolResult?: (name: string, result: string, callId: string) => void
@@ -362,7 +363,7 @@ export async function runBench(
       deadlineMs: started + SOFT_DEADLINE_MS,
       synthesizeOnLimit: true,
       preserveCacheOnSynthesis: true,
-      compactHistory: false,
+      historyCompaction: 'checkpoint',
       ...(prepared.files.length === 0 ? { excludeTools: ['read_file'] } : {}),
       onUsage: (usage) => {
         usageTotals.inputTokens += usage.inputTokens
