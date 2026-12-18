@@ -1,3 +1,4 @@
+import { isBlockedOrErrorShell } from '../../core/support/web-shell.ts'
 import { FetchError, isRetryableFetchError } from './types.ts'
 import type { FetchBackend, FetchRequest, FetchResult } from './types.ts'
 
@@ -54,9 +55,17 @@ export class FallbackFetchBackend implements FetchBackend {
       try {
         const result = await backend.fetch(request)
         const trimmed = result.content.trim()
-        if (trimmed.length >= this.minCompleteChars || isValidJsonPayload(trimmed)) return result
-        // Keep the longest short result; a later backend may still be complete.
-        if (shortest === undefined || result.content.length > shortest.content.length) {
+        const isShell = isBlockedOrErrorShell(trimmed)
+        if (!isShell && (trimmed.length >= this.minCompleteChars || isValidJsonPayload(trimmed))) {
+          return result
+        }
+        // Prefer non-shell short results over error/challenge shells; otherwise keep the longest.
+        const prevIsShell = shortest !== undefined && isBlockedOrErrorShell(shortest.content)
+        if (
+          shortest === undefined
+          || (!isShell && prevIsShell)
+          || (isShell === prevIsShell && result.content.length > shortest.content.length)
+        ) {
           shortest = result
         }
         if (isLast) break

@@ -22,6 +22,7 @@ import type {
 } from '../llm/index.ts'
 
 import type { Session } from '../session/index.ts'
+import { BLOCKED_OR_ERROR_SHELL_PATTERN, isBlockedOrErrorShell } from '../support/web-shell.ts'
 import type {} from '../session/index.ts'
 import type {} from '../system-prompt/index.ts'
 import type {} from '../tools/registry.ts'
@@ -113,8 +114,8 @@ const STALE_TOOL_TAIL = 100
 /** Read-only tools whose exact duplicate calls within one turn can be short-circuited. */
 const IDEMPOTENT_TOOLS = new Set(['web_search', 'web_fetch', 'web_fetch_many', 'read_file', 'read_image'])
 
-/** Error patterns indicating a host is blocking automated fetches (login wall / anti-bot / 401/403/429). */
-const BLOCKED_FETCH_PATTERN = /HTTP 40[13]\b|HTTP 429\b|anti-bot|captcha|access denied|robot check|login required|zh-zse-ck|验证码中间页|安全验证|验证码|请登录|扫码登录|登录后查看|立即登录/i
+/** Error patterns indicating a host is blocking automated fetches (shared SSOT with web-fetch). */
+const BLOCKED_FETCH_PATTERN = BLOCKED_OR_ERROR_SHELL_PATTERN
 
 /** Number of blocked fetches to the same host before tripping the per-turn circuit breaker. */
 const HOST_BLOCK_LIMIT = 2
@@ -502,6 +503,18 @@ function fetchFocusOf(rawArgs: string): string {
   }
 }
 
+/** Extract explicit non-'auto' `provider` string from `web_fetch` arguments, if present. */
+function fetchProviderOf(rawArgs: string): string {
+  try {
+    const parsed = JSON.parse(rawArgs) as { provider?: unknown }
+    if (typeof parsed.provider !== 'string') return ''
+    const trimmed = parsed.provider.trim()
+    return trimmed === 'auto' ? '' : trimmed
+  } catch {
+    return ''
+  }
+}
+
 /** Extract normalized registrable domains from `web_fetch_many` `urls` array. */
 function fetchManyHostsOf(rawArgs: string): string[] {
   try {
@@ -811,7 +824,8 @@ export class AgentLoop extends Service {
         if (call.name === 'web_fetch') {
           const reqUrl = fetchUrlOf(call.arguments)
           const reqFocus = fetchFocusOf(call.arguments)
-          if (reqUrl !== undefined && reqFocus === '' && completeFetchedUrls.has(reqUrl)) {
+          const reqProvider = fetchProviderOf(call.arguments)
+          if (reqUrl !== undefined && reqFocus === '' && reqProvider === '' && completeFetchedUrls.has(reqUrl)) {
             const preview = `[该页面完整内容已在前序工具结果中返回，请直接参考已有内容，不要重复抓取: ${reqUrl}]`
             return {
               call,
@@ -855,12 +869,12 @@ export class AgentLoop extends Service {
           if (typeof output === 'string') {
             content = [{ type: 'text', text: output }]
             preview = output
-            if (host !== undefined && output.length < 1_500 && BLOCKED_FETCH_PATTERN.test(output)) {
+            if (host !== undefined && isBlockedOrErrorShell(output)) {
               blockedHosts.set(host, (blockedHosts.get(host) ?? 0) + 1)
             }
             if (call.name === 'web_fetch_many' && batchHosts.length > 0) {
               for (const section of output.split(/\n\n---\n\n/)) {
-                if (section.length < 1_500 && BLOCKED_FETCH_PATTERN.test(section)) {
+                if (isBlockedOrErrorShell(section)) {
                   const urlM = /^URL:\s*(https?:\/\/\S+)/m.exec(section)
                   if (urlM?.[1]) {
                     try {
@@ -896,7 +910,7 @@ export class AgentLoop extends Service {
               const trimmedUrl = parsed.url.trim()
               fetchedUrls.add(trimmedUrl)
               const truncated = preview.includes('[text truncated at ')
-              const blockedShell = preview.length < 1_500 && BLOCKED_FETCH_PATTERN.test(preview)
+              const blockedShell = isBlockedOrErrorShell(preview)
               if (focusBeforeFetch === '' && !truncated && !blockedShell && preview.trim().length >= 80) {
                 completeFetchedUrls.add(trimmedUrl)
               }
@@ -910,8 +924,7 @@ export class AgentLoop extends Service {
                 for (const section of preview.split(/\n\n---\n\n/)) {
                   const urlM = /^URL:\s*(https?:\/\/\S+)/m.exec(section)
                   if (urlM?.[1] && !section.includes('ERROR:') && !section.includes('[text truncated at ') && section.trim().length >= 80) {
-                    const blockedShell = section.length < 1_500 && BLOCKED_FETCH_PATTERN.test(section)
-                    if (!blockedShell) completeFetchedUrls.add(urlM[1].trim())
+                    if (!isBlockedOrErrorShell(section)) completeFetchedUrls.add(urlM[1].trim())
                   }
                 }
               }
@@ -933,8 +946,7 @@ export class AgentLoop extends Service {
         if (outcome.call.name === 'web_search') totalSearchCalls++
         const dup = outcome.preview.startsWith('[已在本轮执行过') || outcome.preview.startsWith('[该页面完整内容已在前序')
         const blocked = (outcome.call.name === 'web_fetch' || outcome.call.name === 'web_fetch_many')
-          && outcome.preview.length < 1_500
-          && BLOCKED_FETCH_PATTERN.test(outcome.preview)
+          && isBlockedOrErrorShell(outcome.preview)
         if (outcome.isError || dup || blocked) continue
 
         if (outcome.call.name === 'web_search') {

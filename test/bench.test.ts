@@ -94,7 +94,7 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   const searchInZero = zeroKey.plugins.find((p) => p.name === 'tool-web-search')
   const fetchSvcInZero = zeroKey.plugins.find((p) => p.name === 'web-fetch-service')
   assert.equal(searchInZero?.disabled, true)
-  assert.deepEqual(fetchSvcInZero?.config, { provider: 'http', minCompleteChars: 400, fallbacks: [] })
+  assert.deepEqual(fetchSvcInZero?.config, { provider: 'http', fallbacks: [] })
 
   const fullKey = adaptBenchPreset(raw, {
     DEEPSEEK_API_KEY: 'ds-test',
@@ -110,7 +110,6 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   // back it up on 429 rate limits, while host-direct http stays disabled.
   assert.deepEqual(fetchSvcInFull?.config, {
     provider: 'firecrawl',
-    minCompleteChars: 400,
     fallbacks: ['tavily', 'serper', 'deepseek'],
   })
   assert.equal(httpInFull?.disabled, true)
@@ -122,7 +121,6 @@ test('adaptBenchPreset enables keyed backends when keys exist and falls back to 
   const httpInNoFc = noFirecrawl.plugins.find((p) => p.name === 'web-fetch-http')
   assert.deepEqual(fetchSvcNoFc?.config, {
     provider: 'tavily',
-    minCompleteChars: 400,
     fallbacks: [],
   })
   assert.equal(httpInNoFc?.disabled, true)
@@ -1288,6 +1286,90 @@ test('AgentLoop preserveCacheOnSynthesis tries auto first and falls back to none
     })
     assert.equal(out, 'cached final answer')
     assert.deepEqual(choicesSeen, [undefined, 'auto'])
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('FallbackFetchBackend rejects HTTP 200 Error 401 shell pages via shared SSOT and falls back to backup', async () => {
+  const calls: string[] = []
+  const chain = new FallbackFetchBackend([
+    {
+      name: 'primary',
+      async fetch(req) {
+        calls.push('primary')
+        return {
+          url: req.url,
+          title: 'YouTube',
+          content: 'Error 401 (Bad Request)!!1\n\n**401.** That’s an error.\n' + 'x'.repeat(850),
+        }
+      },
+    },
+    {
+      name: 'backup',
+      async fetch(req) {
+        calls.push('backup')
+        return {
+          url: req.url,
+          title: 'Channel Videos',
+          content: 'Real channel videos list: ' + 'video item '.repeat(100),
+        }
+      },
+    },
+  ])
+
+  const res = await chain.fetch({ url: 'https://www.youtube.com/@example/videos' })
+  assert.deepEqual(calls, ['primary', 'backup'])
+  assert.equal(res.title, 'Channel Videos')
+})
+
+test('AgentLoop allows explicit provider retry on previously fetched URL and never locks error shells as complete', async () => {
+  const ctx = new Context()
+  const fetchCalls: Array<{ url: string; provider?: string }> = []
+  let round = 0
+  try {
+    await ctx.plugin(LlmService)
+    ctx.llm.registerAdapter({
+      provider: 'mock',
+      async complete() {
+        round++
+        if (round === 1) {
+          return {
+            content: [{ type: 'tool-call', id: ToolCallId('f1'), name: 'web_fetch', arguments: JSON.stringify({ url: 'https://example.com/page' }) }],
+            finishReason: { kind: 'tool-calls' },
+          }
+        }
+        if (round === 2) {
+          return {
+            content: [{ type: 'tool-call', id: ToolCallId('f2'), name: 'web_fetch', arguments: JSON.stringify({ url: 'https://example.com/page', provider: 'serper' }) }],
+            finishReason: { kind: 'tool-calls' },
+          }
+        }
+        return { content: [{ type: 'text', text: 'recovered' }], finishReason: { kind: 'stop' } }
+      },
+    })
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(AgentLoop)
+    await ctx.plugin(AgentService, { provider: 'mock', model: 'mock-1' })
+
+    ctx.tools.register({
+      name: 'web_fetch',
+      description: 'mock fetch',
+      parameters: { type: 'object' },
+      async execute(raw) {
+        const obj = raw as { url: string; provider?: string }
+        fetchCalls.push(obj)
+        if (obj.provider === 'serper') return 'URL: https://example.com/page\n\n' + 'Full real body '.repeat(40)
+        return 'URL: https://example.com/page\n\n' + 'Short non-truncated page '.repeat(10)
+      },
+    })
+
+    const out = await ctx.agent.run('test explicit provider retry', { maxRounds: 5, advisorInterval: 0 })
+    assert.equal(out, 'recovered')
+    assert.equal(fetchCalls.length, 2)
+    assert.equal(fetchCalls[1]?.provider, 'serper')
   } finally {
     await ctx.fiber.dispose()
   }

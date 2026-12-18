@@ -1,4 +1,5 @@
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { isBlockedOrErrorShell } from '../../core/support/web-shell.ts'
 import { FallbackFetchBackend } from './fallback.ts'
 import { FetchError, isRetryableFetchError } from './types.ts'
 import type { FetchBackend, FetchRequest, FetchResult } from './types.ts'
@@ -27,26 +28,15 @@ const MEMORY_TOOL = 'web_fetch'
 const MIN_USEFUL_CHARS = 200
 
 /**
- * Challenge and error phrases that mean the page is not the target content.
- *
- * Kept deliberately short: a false positive would mark a real page as failed.
- */
-const CHALLENGE_PATTERN = /verifying your browser|checking your browser|just a moment|access denied|captcha|enable javascript|请开启javascript|访问过于频繁|安全验证/i
-
-/**
  * Decide whether a fetched page is usable for the memory counters.
  *
- * The old signal was "content is not empty", which counted a JavaScript shell
- * that only returned navigation as a success. That inflated slow backends'
- * scores and pushed them to the front of the chain.
- *
- * This is still a shape check, not a quality judgment: it only rejects pages
- * that are clearly not the target content.
+ * Delegates shell/challenge detection to the shared SSOT helper so memory
+ * scoring, fallback chaining, and host circuit breaking agree.
  */
 export function isUsefulContent(content: string): boolean {
   const text = content.trim()
   if (text.length < MIN_USEFUL_CHARS) return false
-  if (CHALLENGE_PATTERN.test(text)) return false
+  if (isBlockedOrErrorShell(text, 2_500)) return false
   return true
 }
 

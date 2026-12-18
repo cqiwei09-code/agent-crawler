@@ -56,7 +56,6 @@ plugins:
     name: web-fetch-service
     config:
       provider: firecrawl
-      minCompleteChars: 400
       fallbacks:
         - tavily
         - serper
@@ -67,7 +66,7 @@ plugins:
     config:
       apiKeyEnv: FIRECRAWL_API_KEY
       baseURLEnv: FIRECRAWL_BASE_URL
-      timeoutMs: 12000
+      timeoutMs: 15000
 
   - id: web-fetch-tavily
     name: web-fetch-tavily
@@ -99,15 +98,15 @@ plugins:
   - id: tool-web-search
     name: tool-web-search
     config:
-      maxCount: 5
+      maxCount: 6
 
   - id: tool-web-fetch
     name: tool-web-fetch
     config:
-      # Preserve 20k cap for dense single primary articles (#3/#9) while keeping
-      # default single slices at 2800 and batch slices compact at 2800.
+      # Preserve 20k cap for dense single primary articles while keeping
+      # default single slices at 2800 and paginated batch slices at 3600.
       maxCharsCap: 20000
-      batchMaxCharsCap: 2800
+      batchMaxCharsCap: 3600
       blockSearchEngines: true
       # Block useless Jina proxy wrapper URLs; real targets such as Wikipedia
       # and web.archive.org stay allowed because cloud APIs fetch them remotely.
