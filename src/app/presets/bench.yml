@@ -100,7 +100,6 @@ plugins:
     name: tool-web-search
     config:
       maxCount: 5
-      summaryMaxChars: 160
 
   - id: tool-web-fetch
     name: tool-web-fetch
