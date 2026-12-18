@@ -32,14 +32,14 @@ import { registerAttachedImages } from '../tools/read-image.ts'
 import { BENCH_PRESET_FILE, loadPresetFile } from './preset-loader.ts'
 import { resolvePresetPlugin } from './preset-resolver.ts'
 
-/** Soft deadline (110s) leaving ample margin before the platform's 180s hard kill. */
-const SOFT_DEADLINE_MS = 110_000
+/** Soft deadline (90s) leaving ample margin before the platform's 180s hard kill. */
+const SOFT_DEADLINE_MS = 90_000
 
 /** Hard outer abort timeout (162s) so a hung call never triggers a 180s runner SIGKILL without <hb_result>. */
 const HARD_DEADLINE_MS = 162_000
 
 /** Maximum tool-call rounds per bench task before final synthesis. */
-const BENCH_MAX_ROUNDS = 14
+const BENCH_MAX_ROUNDS = 12
 
 /** Per-tool result preview cap in `trace.jsonl` (well below the 4 MiB trace limit). */
 const TRACE_RESULT_MAX_CHARS = 1_200
@@ -78,7 +78,9 @@ interface BenchRunOptions {
   advisorInterval?: number
   deadlineMs?: number
   synthesizeOnLimit?: boolean
+  preserveCacheOnSynthesis?: boolean
   compactHistory?: boolean
+  excludeTools?: readonly string[]
   onToolCall?: (name: string, argumentsJson: string, callId: string) => void
   onToolResult?: (name: string, result: string, callId: string) => void
   onUsage?: (usage: TokenUsage) => void
@@ -359,7 +361,9 @@ export async function runBench(
       advisorInterval: 0,
       deadlineMs: started + SOFT_DEADLINE_MS,
       synthesizeOnLimit: true,
+      preserveCacheOnSynthesis: true,
       compactHistory: false,
+      ...(prepared.files.length === 0 ? { excludeTools: ['read_file'] } : {}),
       onUsage: (usage) => {
         usageTotals.inputTokens += usage.inputTokens
         usageTotals.outputTokens += usage.outputTokens

@@ -18,6 +18,8 @@ export interface Config {
   maxCharsCap?: number
   /** Silent upper cap on `max_chars` per page for `web_fetch_many` (defaults to 20000). */
   batchMaxCharsCap?: number
+  /** When true, refuse fetching search-engine result pages and direct the model to web_search. */
+  blockSearchEngines?: boolean
 }
 
 const MIN_MAX_CHARS = 500
@@ -73,8 +75,24 @@ function isBlockedHost(host: string, blocked: readonly string[]): boolean {
   })
 }
 
+/** Whether a URL is a search-engine SERP page that should be queried via web_search instead. */
+function isSearchEngineResultUrl(url: URL): boolean {
+  const host = url.hostname.toLowerCase()
+  const p = url.pathname.toLowerCase()
+  if ((host === 'baidu.com' || host.endsWith('.baidu.com')) && (p === '/s' || p.startsWith('/s/'))) return true
+  if ((host === 'bing.com' || host.endsWith('.bing.com')) && p.startsWith('/search')) return true
+  if ((host === 'google.com' || host.endsWith('.google.com')) && p.startsWith('/search')) return true
+  if ((host === 'sogou.com' || host.endsWith('.sogou.com')) && p.startsWith('/web')) return true
+  if ((host === 'douyin.com' || host.endsWith('.douyin.com')) && p.startsWith('/search')) return true
+  return false
+}
+
 /** Validate and normalize one absolute http(s) URL. */
-function normalizeUrl(value: unknown, blockedHosts: readonly string[] = []): URL {
+function normalizeUrl(
+  value: unknown,
+  blockedHosts: readonly string[] = [],
+  blockSearchEngines = false,
+): URL {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new Error('url is required')
   }
@@ -98,6 +116,11 @@ function normalizeUrl(value: unknown, blockedHosts: readonly string[] = []): URL
       + 'use a different source instead of retrying it',
     )
   }
+  if (blockSearchEngines && isSearchEngineResultUrl(url)) {
+    throw new Error(
+      `refusing to fetch search-engine result page (${url.hostname}${url.pathname}); use web_search instead`,
+    )
+  }
   return url
 }
 
@@ -119,15 +142,12 @@ function readProvider(ctx: Context, value: unknown): string | undefined {
 function providerParameter(ctx: Context): Record<string, unknown> {
   // shortcut: provider 列表在工具注册时快照；运行中新增 provider 需要重新挂载工具。
   const providers = ctx.webFetch.list()
-  const httpHint = providers.includes('http')
-    ? ' Use http when you need raw text or pagination links that Markdown may drop.'
-    : ''
   return {
     type: 'string',
     enum: ['auto', ...providers],
     description: providers.length === 0
-      ? `Fetch provider. auto uses the configured primary/fallback.${httpHint}`
-      : `Fetch provider. auto uses the configured primary/fallback; ${providers.join(', ')} forces one provider.${httpHint}`,
+      ? 'No provider registered.'
+      : `auto (default) or ${providers.join('/')}.`,
   }
 }
 
@@ -162,7 +182,21 @@ function cleanContent(content: string): string {
         (blankImgCounts.get(url) ?? 0) >= 2 ? '' : full,
       )
 
-  return deduped
+  // Decode escaped Unicode sequences (e.g. \u5185 from JSON APIs) into UTF-8
+  // so CJK API responses do not inflate token count by 3x.
+  const unicodeHits = deduped.match(/\\u[0-9a-fA-F]{4}/g)
+  const decoded = unicodeHits !== null && unicodeHits.length >= 6
+    ? deduped.replace(/\\u([0-9a-fA-F]{4})/g, (full, hex: string) => {
+        const code = Number.parseInt(hex, 16)
+        // Skip control chars, surrogates, and JSON syntax chars (" and \).
+        if (code < 0x20 || code === 0x22 || code === 0x5c || (code >= 0xd800 && code <= 0xdfff)) {
+          return full
+        }
+        return String.fromCharCode(code)
+      })
+    : deduped
+
+  return decoded
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }
@@ -318,6 +352,7 @@ function filterLines(content: string, needle: string): { text: string; matches: 
 export function apply(ctx: Context, config: Config = {}): void {
   const provider = providerParameter(ctx)
   const blockedHosts = config.blockedHosts ?? []
+  const blockSearchEngines = config.blockSearchEngines === true
   const singleCap = config.maxCharsCap !== undefined ? Math.min(MAX_MAX_CHARS, Math.max(MIN_MAX_CHARS, Math.floor(config.maxCharsCap))) : MAX_MAX_CHARS
   const batchCap = config.batchMaxCharsCap !== undefined ? Math.min(MAX_MAX_CHARS, Math.max(MIN_MAX_CHARS, Math.floor(config.batchMaxCharsCap))) : MAX_MAX_CHARS
   const pageCache = new Map<string, FetchResult>()
@@ -353,24 +388,18 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   ctx.effect(() => ctx.tools.register({
     name: 'web_fetch',
-    description: 'Fetch one web page and return its readable text, with the final URL, title, and any next/last pagination links. Use focus on long pages to return only excerpts around key terms.',
+    description: 'Fetch one web page as readable text (with final URL, title, pagination). Use focus on long pages.',
     parameters: {
       type: 'object',
       properties: {
-        url: {
-          type: 'string',
-          description: 'Absolute http(s) URL to fetch.',
-        },
+        url: { type: 'string', description: 'Absolute http(s) URL.' },
         max_chars: {
           type: 'integer',
           minimum: MIN_MAX_CHARS,
           maximum: MAX_MAX_CHARS,
-          description: `Maximum characters of text to return (default ${SINGLE_DEFAULT_MAX_CHARS}).`,
+          description: `Max chars (default ${SINGLE_DEFAULT_MAX_CHARS}).`,
         },
-        focus: {
-          type: 'string',
-          description: 'Optional keywords/phrase to extract only matching excerpts plus surrounding lines on long pages.',
-        },
+        focus: { type: 'string', description: 'Keywords to extract matching excerpts on long pages.' },
         provider,
       },
       required: ['url'],
@@ -378,7 +407,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     },
     async execute(rawArgs, signal) {
       const args = asObject(rawArgs)
-      const url = normalizeUrl(args.url, blockedHosts)
+      const url = normalizeUrl(args.url, blockedHosts, blockSearchEngines)
       const explicitProvider = readProvider(ctx, args.provider)
       const maxChars = Math.min(readMaxChars(args.max_chars, SINGLE_DEFAULT_MAX_CHARS), singleCap)
       if (args.focus !== undefined && typeof args.focus !== 'string') {
@@ -394,7 +423,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   ctx.effect(() => ctx.tools.register({
     name: 'web_fetch_many',
-    description: 'Fetch up to 10 web pages in one call, concurrently. Use for paginated lists or several candidate pages. Optional filter returns only lines containing a phrase plus the preceding line, and reports match counts.',
+    description: 'Fetch up to 10 pages concurrently (paginated lists or candidates). Optional filter returns matching lines + preceding line with counts.',
     parameters: {
       type: 'object',
       properties: {
@@ -403,18 +432,15 @@ export function apply(ctx: Context, config: Config = {}): void {
           items: { type: 'string' },
           minItems: 1,
           maxItems: MAX_BATCH_URLS,
-          description: 'Absolute http(s) URLs to fetch, in order.',
+          description: 'Absolute http(s) URLs.',
         },
         max_chars: {
           type: 'integer',
           minimum: MIN_MAX_CHARS,
           maximum: MAX_MAX_CHARS,
-          description: `Maximum characters of text to return per page (default ${BATCH_DEFAULT_MAX_CHARS}).`,
+          description: `Max chars per page (default ${BATCH_DEFAULT_MAX_CHARS}).`,
         },
-        filter: {
-          type: 'string',
-          description: 'Optional plain-text filter. Only lines containing it (case-insensitive), plus the preceding line, are returned.',
-        },
+        filter: { type: 'string', description: 'Case-insensitive line filter (+ preceding line).' },
         provider,
       },
       required: ['urls'],
@@ -447,7 +473,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 
         let url: URL
         try {
-          url = normalizeUrl(rawUrl, blockedHosts)
+          url = normalizeUrl(rawUrl, blockedHosts, blockSearchEngines)
         } catch (error) {
           return { ok: false as const, section: `URL: ${String(rawUrl)}\nERROR: ${(error as Error).message}` }
         }

@@ -1083,3 +1083,212 @@ test('web_fetch surfaces image URLs from the truncated tail when clipping a long
     await ctx.fiber.dispose()
   }
 })
+
+test('FallbackFetchBackend surfaces original 403 and stops early when backup returns 200-empty or 404', async () => {
+  const { FetchError } = await import('../src/plugins/web-fetch/types.ts')
+  const calls: string[] = []
+  const chain = new FallbackFetchBackend([
+    {
+      name: 'firecrawl',
+      async fetch() {
+        calls.push('firecrawl')
+        throw new FetchError('Firecrawl target returned HTTP 403', 403, true)
+      },
+    },
+    {
+      name: 'tavily',
+      async fetch() {
+        calls.push('tavily')
+        throw new FetchError('Tavily extract returned no readable content', 200, true)
+      },
+    },
+    {
+      name: 'serper',
+      async fetch() {
+        calls.push('serper')
+        throw new FetchError('Serper scrape failed', 500, true)
+      },
+    },
+    {
+      name: 'deepseek',
+      async fetch() {
+        calls.push('deepseek')
+        throw new FetchError('DeepSeek fetch 404: failed to fetch URL', 404, true)
+      },
+    },
+  ], 400)
+
+  await assert.rejects(
+    () => chain.fetch({ url: 'https://www.zhihu.com/people/x' }),
+    (err: unknown) => err instanceof FetchError && err.status === 403,
+  )
+  assert.deepEqual(calls, ['firecrawl', 'tavily'])
+})
+
+test('web_fetch decodes escaped unicode JSON payloads and blocks search-engine SERP URLs', async () => {
+  const ctx = new Context()
+  try {
+    const { WebFetchService } = await import('../src/plugins/web-fetch/service.ts')
+    const toolWebFetch = await import('../src/plugins/web-fetch/tool.ts')
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'mock', fallbacks: [] })
+    ctx.webFetch.register({
+      name: 'mock',
+      async fetch(req) {
+        return {
+          url: req.url,
+          title: 'API',
+          content: '{"msg":"\\u5185\\u5bb9\\u5373\\u5c06\\u4e0a\\u7ebf\\uff0c\\u656c\\u8bf7\\u671f\\u5f85"}',
+        }
+      },
+    })
+    await ctx.plugin(toolWebFetch, { blockSearchEngines: true })
+
+    const decoded = await ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://m.weibo.cn/api/container/getIndex' }))
+    assert.match(decoded as string, /内容即将上线，敬请期待/)
+
+    await assert.rejects(
+      () => ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://www.baidu.com/s?wd=test' })),
+      /use web_search instead/i,
+    )
+    await assert.rejects(
+      () => ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://www.bing.com/search?q=test' })),
+      /use web_search instead/i,
+    )
+    await assert.rejects(
+      () => ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://www.douyin.com/search/test' })),
+      /use web_search instead/i,
+    )
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('AgentLoop deduplicates read_image, blocks web_fetch_many on blocked hosts, and allows focused continuation without stall', async () => {
+  const ctx = new Context()
+  const toolExecs: string[] = []
+  let round = 0
+  try {
+    await ctx.plugin(LlmService)
+    ctx.llm.registerAdapter({
+      provider: 'mock',
+      async complete() {
+        round++
+        if (round === 1) {
+          return {
+            content: [
+              { type: 'tool-call', id: ToolCallId('i1'), name: 'read_image', arguments: JSON.stringify({ path: 'https://example.com/a.png' }) },
+              { type: 'tool-call', id: ToolCallId('f1'), name: 'web_fetch', arguments: JSON.stringify({ url: 'https://blocked.example/1' }) },
+            ],
+            finishReason: { kind: 'tool-calls' },
+          }
+        }
+        if (round === 2) {
+          return {
+            content: [
+              { type: 'tool-call', id: ToolCallId('i2'), name: 'read_image', arguments: JSON.stringify({ path: 'https://example.com/a.png' }) },
+              { type: 'tool-call', id: ToolCallId('f2'), name: 'web_fetch', arguments: JSON.stringify({ url: 'https://blocked.example/2' }) },
+            ],
+            finishReason: { kind: 'tool-calls' },
+          }
+        }
+        if (round === 3) {
+          return {
+            content: [
+              { type: 'tool-call', id: ToolCallId('fm1'), name: 'web_fetch_many', arguments: JSON.stringify({ urls: ['https://blocked.example/3', 'https://blocked.example/4'] }) },
+            ],
+            finishReason: { kind: 'tool-calls' },
+          }
+        }
+        return { content: [{ type: 'text', text: 'done' }], finishReason: { kind: 'stop' } }
+      },
+    })
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(AgentLoop)
+    await ctx.plugin(AgentService, { provider: 'mock', model: 'mock-1' })
+
+    ctx.tools.register({
+      name: 'read_image',
+      description: 'mock read_image',
+      parameters: { type: 'object' },
+      async execute() {
+        toolExecs.push('read_image')
+        return 'Image: https://example.com/a.png'
+      },
+    })
+    ctx.tools.register({
+      name: 'web_fetch',
+      description: 'mock fetch',
+      parameters: { type: 'object' },
+      async execute() {
+        toolExecs.push('web_fetch')
+        throw new Error('HTTP 403 Forbidden')
+      },
+    })
+    ctx.tools.register({
+      name: 'web_fetch_many',
+      description: 'mock fetch_many',
+      parameters: { type: 'object' },
+      async execute() {
+        toolExecs.push('web_fetch_many')
+        return 'should not execute'
+      },
+    })
+
+    const out = await ctx.agent.run('test dedup & breaker', { maxRounds: 6, advisorInterval: 0 })
+    assert.equal(out, 'done')
+    assert.equal(toolExecs.filter((n) => n === 'read_image').length, 1)
+    assert.equal(toolExecs.filter((n) => n === 'web_fetch_many').length, 0)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('AgentLoop preserveCacheOnSynthesis tries auto first and falls back to none only if tool_call is emitted', async () => {
+  const ctx = new Context()
+  const choicesSeen: Array<string | undefined> = []
+  let calls = 0
+  try {
+    await ctx.plugin(LlmService)
+    ctx.llm.registerAdapter({
+      provider: 'mock',
+      async complete({ toolChoice }) {
+        calls++
+        choicesSeen.push(toolChoice)
+        if (calls === 1) {
+          return {
+            content: [{ type: 'tool-call', id: ToolCallId('c1'), name: 'web_search', arguments: JSON.stringify({ query: 'q' }) }],
+            finishReason: { kind: 'tool-calls' },
+          }
+        }
+        // Synthesis auto attempt obeys stop instruction directly!
+        return { content: [{ type: 'text', text: 'cached final answer' }], finishReason: { kind: 'stop' } }
+      },
+    })
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(AgentLoop)
+    await ctx.plugin(AgentService, { provider: 'mock', model: 'mock-1' })
+    ctx.tools.register({
+      name: 'web_search',
+      description: 'mock',
+      parameters: { type: 'object' },
+      async execute() {
+        return '1. Hit\n   URL: https://example.com\n   Summary: fact'
+      },
+    })
+
+    const out = await ctx.agent.run('q', {
+      maxRounds: 1,
+      synthesizeOnLimit: true,
+      preserveCacheOnSynthesis: true,
+    })
+    assert.equal(out, 'cached final answer')
+    assert.deepEqual(choicesSeen, [undefined, 'auto'])
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

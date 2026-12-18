@@ -55,6 +55,8 @@ export interface RunOptions {
   deadlineMs?: number
   /** When true, request one final tool-free synthesis answer upon hitting maxRounds or deadlineMs. */
   synthesizeOnLimit?: boolean
+  /** When true, try final synthesis with toolChoice='auto' first to preserve KV prompt cache before falling back to 'none'. */
+  preserveCacheOnSynthesis?: boolean
   /** When true, fold stale tool outputs (>1 round old) and drop initial images from round 3+ in the LLM request view. */
   compactHistory?: boolean
   /** Optional specialized system prompt (used by isolated research subagents). */
@@ -109,10 +111,10 @@ const STALE_TOOL_HEAD = 260
 const STALE_TOOL_TAIL = 100
 
 /** Read-only tools whose exact duplicate calls within one turn can be short-circuited. */
-const IDEMPOTENT_TOOLS = new Set(['web_search', 'web_fetch', 'web_fetch_many', 'read_file'])
+const IDEMPOTENT_TOOLS = new Set(['web_search', 'web_fetch', 'web_fetch_many', 'read_file', 'read_image'])
 
 /** Error patterns indicating a host is blocking automated fetches (login wall / anti-bot / 401/403/429). */
-const BLOCKED_FETCH_PATTERN = /HTTP 40[13]\b|HTTP 429\b|anti-bot|captcha|access denied|robot check|login required|安全验证|验证码|请登录|扫码登录|登录后查看|立即登录/i
+const BLOCKED_FETCH_PATTERN = /HTTP 40[13]\b|HTTP 429\b|anti-bot|captcha|access denied|robot check|login required|zh-zse-ck|验证码中间页|安全验证|验证码|请登录|扫码登录|登录后查看|立即登录/i
 
 /** Number of blocked fetches to the same host before tripping the per-turn circuit breaker. */
 const HOST_BLOCK_LIMIT = 2
@@ -490,6 +492,36 @@ function fetchUrlOf(rawArgs: string): string | undefined {
   }
 }
 
+/** Extract non-empty `focus` string from `web_fetch` arguments, if present. */
+function fetchFocusOf(rawArgs: string): string {
+  try {
+    const parsed = JSON.parse(rawArgs) as { focus?: unknown }
+    return typeof parsed.focus === 'string' ? parsed.focus.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+/** Extract normalized registrable domains from `web_fetch_many` `urls` array. */
+function fetchManyHostsOf(rawArgs: string): string[] {
+  try {
+    const parsed = JSON.parse(rawArgs) as { urls?: unknown }
+    if (!Array.isArray(parsed.urls)) return []
+    const hosts: string[] = []
+    for (const entry of parsed.urls) {
+      if (typeof entry !== 'string') continue
+      try {
+        hosts.push(registrableDomain(new URL(entry).hostname))
+      } catch {
+        // Ignore malformed URL entries.
+      }
+    }
+    return hosts
+  } catch {
+    return []
+  }
+}
+
 /**
  * Project derived session messages into a compact request view for the LLM.
  *
@@ -709,12 +741,15 @@ export class AgentLoop extends Service {
     const blockedHosts = new Map<string, number>()
     const seenSearchUrls = new Set<string>()
     const fetchedUrls = new Set<string>()
+    const completeFetchedUrls = new Set<string>()
     // Stall signals: repeated queries, repeated hosts, repeated summary content,
     // and rounds that returned no substantial content.
     const recentQueries: string[] = []
     const hostHits = new Map<string, number>()
     const seenSummaryTokens = new Set<string>()
     let stallStreak = 0
+    let totalSearchCalls = 0
+    let roundsWithoutNewFetch = 0
     const maxRounds = options.maxRounds ?? MAX_ROUNDS
     for (let round = 1; round <= maxRounds; round++) {
       options.signal?.throwIfAborted()
@@ -773,9 +808,36 @@ export class AgentLoop extends Service {
           }
         }
 
+        if (call.name === 'web_fetch') {
+          const reqUrl = fetchUrlOf(call.arguments)
+          const reqFocus = fetchFocusOf(call.arguments)
+          if (reqUrl !== undefined && reqFocus === '' && completeFetchedUrls.has(reqUrl)) {
+            const preview = `[该页面完整内容已在前序工具结果中返回，请直接参考已有内容，不要重复抓取: ${reqUrl}]`
+            return {
+              call,
+              content: [{ type: 'text' as const, text: preview }],
+              isError: false,
+              preview,
+              wasCompleteDuplicate: true,
+            }
+          }
+        }
+
         const host = call.name === 'web_fetch' ? fetchHostOf(call.arguments) : undefined
         if (host !== undefined && (blockedHosts.get(host) ?? 0) >= HOST_BLOCK_LIMIT) {
           const preview = `Tool error: host ${host} repeatedly blocked fetching (403/login/anti-bot); record it as an inaccessible source or use web_search with site:${host}`
+          return {
+            call,
+            content: [{ type: 'text' as const, text: preview }],
+            isError: true,
+            preview,
+          }
+        }
+
+        const batchHosts = call.name === 'web_fetch_many' ? fetchManyHostsOf(call.arguments) : []
+        if (batchHosts.length > 0 && batchHosts.every((h) => (blockedHosts.get(h) ?? 0) >= HOST_BLOCK_LIMIT)) {
+          const uniqueBlocked = [...new Set(batchHosts)].join(', ')
+          const preview = `Tool error: host(s) ${uniqueBlocked} repeatedly blocked fetching (403/login/anti-bot); record as inaccessible or use web_search instead`
           return {
             call,
             content: [{ type: 'text' as const, text: preview }],
@@ -796,6 +858,21 @@ export class AgentLoop extends Service {
             if (host !== undefined && output.length < 1_500 && BLOCKED_FETCH_PATTERN.test(output)) {
               blockedHosts.set(host, (blockedHosts.get(host) ?? 0) + 1)
             }
+            if (call.name === 'web_fetch_many' && batchHosts.length > 0) {
+              for (const section of output.split(/\n\n---\n\n/)) {
+                if (section.length < 1_500 && BLOCKED_FETCH_PATTERN.test(section)) {
+                  const urlM = /^URL:\s*(https?:\/\/\S+)/m.exec(section)
+                  if (urlM?.[1]) {
+                    try {
+                      const secHost = registrableDomain(new URL(urlM[1]).hostname)
+                      blockedHosts.set(secHost, (blockedHosts.get(secHost) ?? 0) + 1)
+                    } catch {
+                      // Ignore malformed URL.
+                    }
+                  }
+                }
+              }
+            }
           } else {
             // Non-text output (for example an image) reaches the model as blocks.
             content = output
@@ -810,19 +887,40 @@ export class AgentLoop extends Service {
           }
         }
         const urlBeforeFetch = call.name === 'web_fetch' ? fetchUrlOf(call.arguments) : undefined
-        const wasAlreadyFetched = urlBeforeFetch !== undefined && fetchedUrls.has(urlBeforeFetch)
+        const focusBeforeFetch = call.name === 'web_fetch' ? fetchFocusOf(call.arguments) : ''
+        const wasCompleteDuplicate = urlBeforeFetch !== undefined && focusBeforeFetch === '' && completeFetchedUrls.has(urlBeforeFetch)
         if (!isError && (call.name === 'web_fetch' || call.name === 'web_fetch_many')) {
           try {
-            const parsed = JSON.parse(call.arguments) as { url?: unknown; urls?: unknown }
-            if (typeof parsed.url === 'string') fetchedUrls.add(parsed.url.trim())
+            const parsed = JSON.parse(call.arguments) as { url?: unknown; urls?: unknown; filter?: unknown }
+            if (typeof parsed.url === 'string') {
+              const trimmedUrl = parsed.url.trim()
+              fetchedUrls.add(trimmedUrl)
+              const truncated = preview.includes('[text truncated at ')
+              const blockedShell = preview.length < 1_500 && BLOCKED_FETCH_PATTERN.test(preview)
+              if (focusBeforeFetch === '' && !truncated && !blockedShell && preview.trim().length >= 80) {
+                completeFetchedUrls.add(trimmedUrl)
+              }
+            }
             if (Array.isArray(parsed.urls)) {
-              for (const u of parsed.urls) if (typeof u === 'string') fetchedUrls.add(u.trim())
+              const hasFilter = typeof parsed.filter === 'string' && parsed.filter.trim() !== ''
+              for (const u of parsed.urls) {
+                if (typeof u === 'string') fetchedUrls.add(u.trim())
+              }
+              if (!hasFilter) {
+                for (const section of preview.split(/\n\n---\n\n/)) {
+                  const urlM = /^URL:\s*(https?:\/\/\S+)/m.exec(section)
+                  if (urlM?.[1] && !section.includes('ERROR:') && !section.includes('[text truncated at ') && section.trim().length >= 80) {
+                    const blockedShell = section.length < 1_500 && BLOCKED_FETCH_PATTERN.test(section)
+                    if (!blockedShell) completeFetchedUrls.add(urlM[1].trim())
+                  }
+                }
+              }
             }
           } catch {
             // Ignore malformed tool arguments when recording telemetry.
           }
         }
-        return { call, content, isError, preview, wasAlreadyFetched }
+        return { call, content, isError, preview, wasCompleteDuplicate }
       })
 
       // Detect "banging on the same wall": repeated queries, repeated hosts,
@@ -830,9 +928,11 @@ export class AgentLoop extends Service {
       // as progress when it brings a genuinely new angle or real content.
       let madeProgress = false
       let repeatedAngle = false
+      let gotFreshPrimary = false
       for (const outcome of outcomes) {
-        const dup = outcome.preview.startsWith('[已在本轮执行过')
-        const blocked = outcome.call.name === 'web_fetch'
+        if (outcome.call.name === 'web_search') totalSearchCalls++
+        const dup = outcome.preview.startsWith('[已在本轮执行过') || outcome.preview.startsWith('[该页面完整内容已在前序')
+        const blocked = (outcome.call.name === 'web_fetch' || outcome.call.name === 'web_fetch_many')
           && outcome.preview.length < 1_500
           && BLOCKED_FETCH_PATTERN.test(outcome.preview)
         if (outcome.isError || dup || blocked) continue
@@ -858,7 +958,7 @@ export class AgentLoop extends Service {
           if (!repeatedAngle && urls.length > 0 && addsNewContent) madeProgress = true
         } else if (outcome.call.name === 'web_fetch' || outcome.call.name === 'web_fetch_many') {
           const substantial = outcome.preview.trim().length >= 80
-          if (outcome.wasAlreadyFetched) {
+          if (outcome.wasCompleteDuplicate) {
             repeatedAngle = true
           } else if (!substantial) {
             const host = hostOf(outcome.call.arguments)
@@ -869,12 +969,21 @@ export class AgentLoop extends Service {
               if (hits >= 3) repeatedAngle = true
             }
           }
-          if (substantial && !outcome.wasAlreadyFetched) madeProgress = true
+          if (substantial && !outcome.wasCompleteDuplicate) {
+            madeProgress = true
+            gotFreshPrimary = true
+          }
         } else if (outcome.content.some((block) => block.type === 'image') || outcome.preview.trim().length >= 80) {
           madeProgress = true
+          gotFreshPrimary = true
         }
       }
       stallStreak = madeProgress ? 0 : stallStreak + 1
+      roundsWithoutNewFetch = gotFreshPrimary ? 0 : roundsWithoutNewFetch + 1
+      const searchSpinNudge = options.isSubagent !== true
+        && totalSearchCalls >= 8
+        && roundsWithoutNewFetch >= 3
+        && round < maxRounds
       const hitStall = stallStreak >= STALL_ROUND_LIMIT
       const shouldPruneSubagent = hitStall && options.abortOnStall === true
       const shouldInjectPivot = hitStall && options.abortOnStall !== true && round < maxRounds
@@ -919,6 +1028,8 @@ export class AgentLoop extends Service {
             notices.push(`\n[监控巡检（第 ${round} 轮）：以下是当前进展的独立复核建议，请评估是否需要调整方向——${advisorAdvice}]`)
           } else if (halfway) {
             notices.push(`\n[提示：当前第 ${round}/${maxRounds} 轮。若已拿到核心证据，请直接作答；若仍在反复搜索同一方向，请换个思路，或对多个独立子问题使用 research_subtasks 并行查证。]`)
+          } else if (searchSpinNudge) {
+            notices.push('\n[提示：已多次检索但连续多轮未获得新的一手页面；若目标受限或信息未公开，请立即基于现有证据收敛作答，不要继续空转。]')
           } else if (nearLimit) {
             notices.push(`\n[提示：当前第 ${round}/${maxRounds} 轮，如已拿到核心证据请下一轮直接给出最终答案]`)
           }
@@ -957,7 +1068,7 @@ export class AgentLoop extends Service {
       session.append('user/message', createUserMessage({
         content: [{
           type: 'text',
-          text: '已达到检索轮数或时间预算上限，请立即停止调用工具，直接基于已获取的证据给出准确、简短的最终答案；若关键信息未公开或证据不足，请如实说明。',
+          text: '已达到检索轮数或时间预算上限，禁止再调用任何工具，请立即直接基于已获取的证据给出准确、简短的最终答案；若关键信息未公开或证据不足，请如实说明。',
         }],
         source: { kind: 'user' },
       }), { surfaceOp: 'append' })
@@ -965,14 +1076,33 @@ export class AgentLoop extends Service {
       const messages = options.compactHistory === true
         ? projectMessagesForLlm(derived, maxRounds + 1)
         : derived
-      const synthesis = await this.ctx.llm.complete({
+      let synthesis = await this.ctx.llm.complete({
         provider: route.provider,
         model: route.model,
         messages,
-        ...(tools.length === 0 ? {} : { tools, toolChoice: 'none' as const }),
+        ...(tools.length === 0 ? {} : {
+          tools,
+          toolChoice: options.preserveCacheOnSynthesis === true ? 'auto' as const : 'none' as const,
+        }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       })
       if (synthesis.usage !== undefined) reportUsage(synthesis.usage)
+      // If cache-preserving auto synthesis still emitted a tool call (or empty text), fall back once to toolChoice='none'.
+      if (
+        options.preserveCacheOnSynthesis === true
+        && tools.length > 0
+        && (toolCallsOf(synthesis.message).length > 0 || textOf(synthesis.message.content).trim().length === 0)
+      ) {
+        synthesis = await this.ctx.llm.complete({
+          provider: route.provider,
+          model: route.model,
+          messages,
+          tools,
+          toolChoice: 'none' as const,
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+        })
+        if (synthesis.usage !== undefined) reportUsage(synthesis.usage)
+      }
       session.append('assistant/message', {
         turn,
         step: maxRounds + 1,

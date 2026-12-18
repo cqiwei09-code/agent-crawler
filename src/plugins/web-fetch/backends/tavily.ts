@@ -6,6 +6,8 @@ import type { FetchBackend, FetchRequest, FetchResult } from '../types.ts'
 export interface TavilyFetchConfig {
   apiKey?: string
   baseURL?: string
+  /** Per-request timeout in ms. Defaults to 15_000. */
+  timeoutMs?: number
 }
 
 interface WireResult {
@@ -53,10 +55,12 @@ export class TavilyFetchBackend implements FetchBackend {
   readonly name = 'tavily'
   private readonly apiKey: string | undefined
   private readonly baseURL: string
+  private readonly timeoutMs: number
 
   constructor(config: TavilyFetchConfig) {
     this.apiKey = config.apiKey
     this.baseURL = config.baseURL ?? 'https://api.tavily.com'
+    this.timeoutMs = config.timeoutMs ?? 15_000
   }
 
   async fetch(request: FetchRequest): Promise<FetchResult> {
@@ -64,7 +68,7 @@ export class TavilyFetchBackend implements FetchBackend {
     const target = parseFetchUrl(request.url)
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/extract`
-    const timeout = AbortSignal.timeout(15_000)
+    const timeout = AbortSignal.timeout(this.timeoutMs)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response
@@ -166,6 +170,7 @@ export function apply(ctx: Context, config: PluginConfig = {}): void {
   const backend = new TavilyFetchBackend({
     apiKey,
     ...(baseURL === undefined ? {} : { baseURL }),
+    ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
   })
   ctx.effect(() => ctx.webFetch.register(backend), 'webfetch:tavily')
 }

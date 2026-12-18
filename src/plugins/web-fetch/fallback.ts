@@ -45,8 +45,9 @@ export class FallbackFetchBackend implements FetchBackend {
 
   async fetch(request: FetchRequest): Promise<FetchResult> {
     let lastError: unknown
+    let firstAuthError: FetchError | undefined
     let shortest: FetchResult | undefined
-    let authBlockCount = 0
+    let failuresAfterAuthBlock = 0
 
     for (const [index, backend] of this.backends.entries()) {
       const isLast = index === this.backends.length - 1
@@ -63,14 +64,21 @@ export class FallbackFetchBackend implements FetchBackend {
         if (!isRetryableFetchError(error)) throw error
         lastError = error
         if (error instanceof FetchError && (error.status === 401 || error.status === 403)) {
-          authBlockCount++
-          if (authBlockCount >= AUTH_BLOCK_STOP_LIMIT) break
+          firstAuthError ??= error
+          failuresAfterAuthBlock++
+        } else if (firstAuthError !== undefined) {
+          // A backup backend also failed after an earlier 401/403 (for example Tavily
+          // returning 200 empty or DeepSeek returning 404); stop sweeping remaining
+          // backends and surface the original 401/403 so callers can trip host breakers.
+          failuresAfterAuthBlock++
         }
-        if (isLast) throw error
+        if (failuresAfterAuthBlock >= AUTH_BLOCK_STOP_LIMIT) break
+        if (isLast) break
       }
     }
 
     if (shortest !== undefined) return shortest
+    if (firstAuthError !== undefined) throw firstAuthError
     if (lastError !== undefined) throw lastError
     throw new Error('fetch backend chain is empty')
   }

@@ -31,6 +31,8 @@ plugins:
       provider: tavily
       fallback: serper
       strategy: parallel
+      parallelGraceMs: 1200
+      parallelMaxWaitMs: 5000
 
   - id: web-search-tavily
     name: web-search-tavily
@@ -65,20 +67,21 @@ plugins:
     config:
       apiKeyEnv: FIRECRAWL_API_KEY
       baseURLEnv: FIRECRAWL_BASE_URL
-      timeoutMs: 15000
+      timeoutMs: 12000
 
   - id: web-fetch-tavily
     name: web-fetch-tavily
     config:
       apiKeyEnv: TAVILY_API_KEY
       baseURLEnv: TAVILY_BASE_URL
+      timeoutMs: 10000
 
   - id: web-fetch-serper
     name: web-fetch-serper
     config:
       apiKeyEnv: SERPER_API_KEY
       baseURLEnv: SERPER_SCRAPE_BASE_URL
-      timeoutMs: 15000
+      timeoutMs: 10000
 
   - id: web-fetch-deepseek
     name: web-fetch-deepseek
@@ -96,15 +99,17 @@ plugins:
   - id: tool-web-search
     name: tool-web-search
     config:
-      maxCount: 7
+      maxCount: 5
+      summaryMaxChars: 160
 
   - id: tool-web-fetch
     name: tool-web-fetch
     config:
-      # Cap oversized model-requested slices while preserving enough room for
-      # dense tables and long primary articles.
+      # Preserve 20k cap for dense single primary articles (#3/#9) while keeping
+      # default single slices at 2800 and batch slices compact at 2800.
       maxCharsCap: 20000
-      batchMaxCharsCap: 4000
+      batchMaxCharsCap: 2800
+      blockSearchEngines: true
       # Block useless Jina proxy wrapper URLs; real targets such as Wikipedia
       # and web.archive.org stay allowed because cloud APIs fetch them remotely.
       blockedHosts:

@@ -45,8 +45,8 @@ function providerParameter(ctx: Context): Record<string, unknown> {
     type: 'string',
     enum: ['auto', ...providers],
     description: providers.length === 0
-      ? 'Search provider. No provider is registered.'
-      : `Search provider. auto ranks ${providers.join(', ')} by recent result quality and switches when results are weak; naming one forces it.`,
+      ? 'No provider registered.'
+      : `auto (default) or ${providers.join('/')}.`,
   }
 }
 
@@ -80,7 +80,7 @@ function statsHint(ctx: Context, category: string): string {
 }
 
 /** Format normalized results for the model. */
-function formatResults(results: readonly SearchResult[]): string {
+function formatResults(results: readonly SearchResult[], summaryLimit = SUMMARY_LIMIT): string {
   if (results.length === 0) return 'No search results.'
 
   return results.map((result, index) => {
@@ -93,8 +93,8 @@ function formatResults(results: readonly SearchResult[]): string {
     if (result.authority !== undefined) lines.push(`   Authority: ${result.authority}`)
     const summary = result.summary || result.snippet
     if (summary.length > 0) {
-      const clipped = summary.length > SUMMARY_LIMIT
-        ? `${safeSlice(summary, SUMMARY_LIMIT)} [summary truncated]`
+      const clipped = summary.length > summaryLimit
+        ? `${safeSlice(summary, summaryLimit)} [summary truncated]`
         : summary
       lines.push(`   Summary: ${clipped}`)
     }
@@ -106,40 +106,40 @@ function formatResults(results: readonly SearchResult[]): string {
 export interface Config {
   /** Silent upper cap on `count` (defaults to 50). */
   maxCount?: number
+  /** Optional per-result summary character limit (defaults to 200). */
+  summaryMaxChars?: number
 }
 
 /** Register the model-facing `web_search` tool. */
 export function apply(ctx: Context, config: Config = {}): void {
   const provider = providerParameter(ctx)
   const maxCount = config.maxCount !== undefined ? Math.min(50, Math.max(1, Math.floor(config.maxCount))) : 50
+  const summaryLimit = config.summaryMaxChars !== undefined ? Math.max(80, Math.floor(config.summaryMaxChars)) : SUMMARY_LIMIT
 
   ctx.effect(() => ctx.tools.register({
     name: 'web_search',
-    description: 'Search the web for candidate sources. Use web_fetch when snippets do not contain the complete answer or primary-page verification is needed. auto prefers providers with better recent results; switch provider when results are missing or irrelevant.',
+    description: 'Search the web for candidate sources; use web_fetch to verify primary pages.',
     parameters: {
       type: 'object',
       properties: {
-        query: {
-          type: 'string',
-          description: 'Search query, ideally a short phrase with the key terms.',
-        },
+        query: { type: 'string', description: 'Short search query with key terms.' },
         count: {
           type: 'integer',
           minimum: 1,
           maximum: 50,
           default: DEFAULT_COUNT,
-          description: `Number of results to return (default ${DEFAULT_COUNT}).`,
+          description: `Results count (default ${DEFAULT_COUNT}).`,
         },
         provider,
         category: {
           type: 'string',
           enum: ['auto', ...CATEGORIES],
-          description: 'Optional query category for provider statistics. auto uses a keyword heuristic.',
+          description: 'Optional category.',
         },
         strategy: {
           type: 'string',
           enum: ['auto', 'cascade', 'parallel'],
-          description: 'auto uses the configured strategy. cascade stops at the first good provider; parallel calls every provider, merges and deduplicates by URL.',
+          description: 'auto, cascade, or parallel.',
         },
       },
       required: ['query'],
@@ -169,7 +169,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const merged = result.contributions === undefined
         ? ''
         : `\n\n[merged: ${result.contributions.map((item) => `${item.provider} ${item.count}`).join(' · ')}]`
-      return formatResults(result.results) + merged + statsHint(ctx, result.category)
+      return formatResults(result.results, summaryLimit) + merged + statsHint(ctx, result.category)
     },
   }), 'tool:web_search')
 }
