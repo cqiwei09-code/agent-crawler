@@ -132,7 +132,7 @@ UTF-8，每行一个完整对象：
 | 模型请求 JSON 请求体（未压缩） | 12 MiB，且必须是未压缩 JSON |
 | Agent stderr | 8 KiB（超出会被截断） |
 
-Runner 版本以 `harness-bench --version` 为准（当前 `3e6b2dd06eeb99f8`），
+Runner 版本以 `harness-bench --version` 为准（当前 `5360fe065353af98`）；平台要求 Runner 版本匹配，`harness-bench list` 报 409「Runner 版本不匹配」时执行 `harness-bench update`，
 平台文档入口：`https://bench.ainami.tech:3072/#docs/agent`。
 
 ## 8. Runner 命令
