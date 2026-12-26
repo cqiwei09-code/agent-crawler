@@ -119,11 +119,11 @@ plugins:
     config:
       # Run up to 3 subtasks concurrently (1 tool at a time inside each) so 3-4
       # subtask batches finish in ~1 wave without blowing the parent's clock.
-      concurrency: 3
+      concurrency: 4
       toolConcurrency: 1
       maxRounds: 4
-      softDeadlineMs: 42000
-      hardTimeoutMs: 55000
+      softDeadlineMs: 35000
+      hardTimeoutMs: 45000
 
   - id: tool-read-image
     name: tool-read-image
