@@ -1440,7 +1440,7 @@ test('projectMessagesAtCheckpoints freezes prefix across R1-R4 and R5-R8, folds 
   assert.deepEqual(r8, r5)
 })
 
-test('projectMessagesAtCheckpoints preserves structured Markdown tables up to 16k chars and supports R13 checkpoint', async () => {
+test('projectMessagesAtCheckpoints preserves latest structured Markdown tables up to 10k chars and supports R13 checkpoint', async () => {
   const {
     createSystemMessage,
     createUserMessage,
@@ -1450,7 +1450,7 @@ test('projectMessagesAtCheckpoints preserves structured Markdown tables up to 16
 
   const tablePage = 'URL: https://example.com/hotels\nTitle: Hotels\n\n| Name | District | Code | Address |\n|---|---|---|---|\n'
     + Array.from({ length: 120 }, (_, i) => `| Hotel ${i + 1} | Chaoyang | 1150${String(i + 1).padStart(3, '0')} | Road No. ${i + 1} |`).join('\n')
-  assert.ok(tablePage.length > 4500 && tablePage.length < 16000)
+  assert.ok(tablePage.length > 4500 && tablePage.length < 10000)
 
   const prosePage = 'URL: https://example.com/prose\nTitle: Prose\n\n' + 'Long prose paragraph sentence without tables. '.repeat(200)
   assert.ok(prosePage.length > 4500)

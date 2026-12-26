@@ -560,9 +560,10 @@ function fetchManyHostsOf(rawArgs: string): string[] {
 const CHECKPOINT_FETCH_THRESHOLD = 4_500
 const CHECKPOINT_FETCH_HEAD = 2_200
 const CHECKPOINT_FETCH_TAIL = 1_000
-const CHECKPOINT_TABLE_THRESHOLD = 16_000
-const CHECKPOINT_TABLE_HEAD = 12_000
-const CHECKPOINT_TABLE_TAIL = 3_000
+const CHECKPOINT_TABLE_THRESHOLD = 10_000
+const CHECKPOINT_TABLE_HEAD = 6_000
+const CHECKPOINT_TABLE_TAIL = 2_000
+const CHECKPOINT_MAX_KEPT_TABLES = 2
 const CHECKPOINT_SEARCH_SUMMARY_CHARS = 65
 
 /** Detect structured Markdown tables or dense lists whose middle rows must not be shredded at checkpoints. */
@@ -650,6 +651,21 @@ export function projectMessagesAtCheckpoints(
   }
   const keptToolImages = new Set(toolImageIndices.slice(-2))
 
+  // Keep at most the latest 2 structured tables/lists in the compacted prefix intact
+  // so multi-page deep loops (e.g. 4+ large Wikipedia tables) do not explode token cost.
+  const structuredTableIndices: number[] = []
+  for (let index = 0; index < cutoffIndex; index++) {
+    const msg = messages[index]
+    if (msg?.role !== 'tool') continue
+    const toolName = toolNameByCallId.get(String(msg.toolCallId)) ?? ''
+    if (toolName !== 'web_fetch' && toolName !== 'web_fetch_many') continue
+    const hasStructured = msg.content.some(
+      (b) => b.type === 'text' && b.text.length > CHECKPOINT_FETCH_THRESHOLD && isStructuredTableOrList(b.text),
+    )
+    if (hasStructured) structuredTableIndices.push(index)
+  }
+  const keptStructuredTables = new Set(structuredTableIndices.slice(-CHECKPOINT_MAX_KEPT_TABLES))
+
   return messages.map((message, index) => {
     if (message.role !== 'tool' || index >= cutoffIndex) return message
     const toolName = toolNameByCallId.get(String(message.toolCallId)) ?? ''
@@ -678,7 +694,7 @@ export function projectMessagesAtCheckpoints(
           (toolName === 'web_fetch' || toolName === 'web_fetch_many')
           && block.text.length > CHECKPOINT_FETCH_THRESHOLD
         ) {
-          const structured = isStructuredTableOrList(block.text)
+          const structured = keptStructuredTables.has(index) && isStructuredTableOrList(block.text)
           if (structured && block.text.length <= CHECKPOINT_TABLE_THRESHOLD) {
             compacted.push(block)
             continue
