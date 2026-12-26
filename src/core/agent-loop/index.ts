@@ -524,6 +524,18 @@ function fetchProviderOf(rawArgs: string): string {
   }
 }
 
+/** Extract positive character `offset` from `web_fetch` arguments, or 0. */
+function fetchOffsetOf(rawArgs: string): number {
+  try {
+    const parsed = JSON.parse(rawArgs) as { offset?: unknown }
+    return typeof parsed.offset === 'number' && Number.isFinite(parsed.offset) && parsed.offset > 0
+      ? Math.floor(parsed.offset)
+      : 0
+  } catch {
+    return 0
+  }
+}
+
 /** Extract normalized registrable domains from `web_fetch_many` `urls` array. */
 function fetchManyHostsOf(rawArgs: string): string[] {
   try {
@@ -548,7 +560,26 @@ function fetchManyHostsOf(rawArgs: string): string[] {
 const CHECKPOINT_FETCH_THRESHOLD = 4_500
 const CHECKPOINT_FETCH_HEAD = 2_200
 const CHECKPOINT_FETCH_TAIL = 1_000
+const CHECKPOINT_TABLE_THRESHOLD = 16_000
+const CHECKPOINT_TABLE_HEAD = 12_000
+const CHECKPOINT_TABLE_TAIL = 3_000
 const CHECKPOINT_SEARCH_SUMMARY_CHARS = 65
+
+/** Detect structured Markdown tables or dense lists whose middle rows must not be shredded at checkpoints. */
+function isStructuredTableOrList(text: string): boolean {
+  let tableRows = 0
+  let listRows = 0
+  for (const line of text.split('\n')) {
+    if (/^\s*\|[^|]+\|[^|]+\|/.test(line)) {
+      tableRows++
+      if (tableRows >= 8) return true
+    } else if (/^\s*(?:\d+[.)、]|[-*•])\s+\S/.test(line)) {
+      listRows++
+      if (listRows >= 20) return true
+    }
+  }
+  return false
+}
 
 /** Compress one `web_search` tool output into compact 1-line digests preserving title, short fact, and URL. */
 function compactSearchToolText(text: string): string {
@@ -590,7 +621,7 @@ export function projectMessagesAtCheckpoints(
   messages: readonly Message[],
   round: number,
 ): Message[] {
-  const compactUpToRound = round >= 9 ? 7 : (round >= 5 ? 3 : 0)
+  const compactUpToRound = round >= 13 ? 11 : (round >= 9 ? 7 : (round >= 5 ? 3 : 0))
   if (compactUpToRound === 0) return [...messages]
 
   const assistantIndices: number[] = []
@@ -647,16 +678,25 @@ export function projectMessagesAtCheckpoints(
           (toolName === 'web_fetch' || toolName === 'web_fetch_many')
           && block.text.length > CHECKPOINT_FETCH_THRESHOLD
         ) {
-          changed = true
-          const foldedJson = foldJsonToolText(block.text)
-          if (foldedJson !== undefined) {
-            compacted.push({ type: 'text', text: foldedJson })
+          const structured = isStructuredTableOrList(block.text)
+          if (structured && block.text.length <= CHECKPOINT_TABLE_THRESHOLD) {
+            compacted.push(block)
             continue
           }
-          const omitted = block.text.length - CHECKPOINT_FETCH_HEAD - CHECKPOINT_FETCH_TAIL
+          changed = true
+          if (!structured) {
+            const foldedJson = foldJsonToolText(block.text)
+            if (foldedJson !== undefined) {
+              compacted.push({ type: 'text', text: foldedJson })
+              continue
+            }
+          }
+          const keepHead = structured ? CHECKPOINT_TABLE_HEAD : CHECKPOINT_FETCH_HEAD
+          const keepTail = structured ? CHECKPOINT_TABLE_TAIL : CHECKPOINT_FETCH_TAIL
+          const omitted = block.text.length - keepHead - keepTail
           compacted.push({
             type: 'text',
-            text: `${safeSliceStart(block.text, CHECKPOINT_FETCH_HEAD)}\n...[历史长页已折叠中间 ${omitted} 字符]...\n${safeSliceTail(block.text, CHECKPOINT_FETCH_TAIL)}`,
+            text: `${safeSliceStart(block.text, keepHead)}\n...[历史长页已折叠中间 ${omitted} 字符]...\n${safeSliceTail(block.text, keepTail)}`,
           })
           continue
         }
@@ -943,7 +983,7 @@ export class AgentLoop extends Service {
       // Logs are still appended in call order, so replay stays deterministic.
       const toolSignal = options.deadlineMs !== undefined
         ? (() => {
-            const budgetMs = Math.max(12_000, options.deadlineMs + 25_000 - Date.now())
+            const budgetMs = Math.max(8_000, options.deadlineMs + 10_000 - Date.now())
             const budget = AbortSignal.timeout(budgetMs)
             return options.signal ? AbortSignal.any([options.signal, budget]) : budget
           })()
@@ -968,7 +1008,8 @@ export class AgentLoop extends Service {
           const reqUrl = fetchUrlOf(call.arguments)
           const reqFocus = fetchFocusOf(call.arguments)
           const reqProvider = fetchProviderOf(call.arguments)
-          if (reqUrl !== undefined && reqFocus === '' && reqProvider === '' && completeFetchedUrls.has(reqUrl)) {
+          const reqOffset = fetchOffsetOf(call.arguments)
+          if (reqUrl !== undefined && reqFocus === '' && reqProvider === '' && reqOffset === 0 && completeFetchedUrls.has(reqUrl)) {
             const preview = `[该页面完整内容已在前序工具结果中返回，请直接参考已有内容，不要重复抓取: ${reqUrl}]`
             return {
               call,
@@ -1045,16 +1086,28 @@ export class AgentLoop extends Service {
         }
         const urlBeforeFetch = call.name === 'web_fetch' ? fetchUrlOf(call.arguments) : undefined
         const focusBeforeFetch = call.name === 'web_fetch' ? fetchFocusOf(call.arguments) : ''
-        const wasCompleteDuplicate = urlBeforeFetch !== undefined && focusBeforeFetch === '' && completeFetchedUrls.has(urlBeforeFetch)
+        const offsetBeforeFetch = call.name === 'web_fetch' ? fetchOffsetOf(call.arguments) : 0
+        const wasCompleteDuplicate = urlBeforeFetch !== undefined && focusBeforeFetch === '' && offsetBeforeFetch === 0 && completeFetchedUrls.has(urlBeforeFetch)
         if (!isError && (call.name === 'web_fetch' || call.name === 'web_fetch_many')) {
           try {
             const parsed = JSON.parse(call.arguments) as { url?: unknown; urls?: unknown; filter?: unknown }
+            const staysIntactAtCheckpoint = (text: string): boolean => (
+              text.length <= CHECKPOINT_FETCH_THRESHOLD
+              || (isStructuredTableOrList(text) && text.length <= CHECKPOINT_TABLE_THRESHOLD)
+            )
             if (typeof parsed.url === 'string') {
               const trimmedUrl = parsed.url.trim()
               fetchedUrls.add(trimmedUrl)
               const truncated = preview.includes('[text truncated at ')
               const blockedShell = isBlockedOrErrorShell(preview)
-              if (focusBeforeFetch === '' && !truncated && !blockedShell && preview.trim().length >= 80) {
+              if (
+                focusBeforeFetch === ''
+                && offsetBeforeFetch === 0
+                && !truncated
+                && !blockedShell
+                && preview.trim().length >= 80
+                && staysIntactAtCheckpoint(preview)
+              ) {
                 completeFetchedUrls.add(trimmedUrl)
               }
             }
@@ -1063,7 +1116,7 @@ export class AgentLoop extends Service {
               for (const u of parsed.urls) {
                 if (typeof u === 'string') fetchedUrls.add(u.trim())
               }
-              if (!hasFilter) {
+              if (!hasFilter && staysIntactAtCheckpoint(preview)) {
                 for (const section of preview.split(/\n\n---\n\n/)) {
                   const urlM = /^URL:\s*(https?:\/\/\S+)/m.exec(section)
                   if (urlM?.[1] && !section.includes('ERROR:') && !section.includes('[text truncated at ') && section.trim().length >= 80) {
@@ -1223,7 +1276,7 @@ export class AgentLoop extends Service {
       session.append('user/message', createUserMessage({
         content: [{
           type: 'text',
-          text: '已达到检索轮数或时间预算上限，禁止再调用任何工具，请立即直接基于已获取的证据给出准确、简短的最终答案；若关键信息未公开或证据不足，请如实说明。',
+          text: '已达到检索轮数或时间预算上限，禁止再调用任何工具，请立即直接基于已获取的证据给出严格遵循题目格式要求的完整、准确最终答案；若关键信息未公开或证据不足，请如实说明。',
         }],
         source: { kind: 'user' },
       }), { surfaceOp: 'append' })

@@ -32,14 +32,14 @@ import { registerAttachedImages } from '../tools/read-image.ts'
 import { BENCH_PRESET_FILE, loadPresetFile } from './preset-loader.ts'
 import { resolvePresetPlugin } from './preset-resolver.ts'
 
-/** Soft deadline (90s) leaving ample margin before the platform's 180s hard kill. */
-const SOFT_DEADLINE_MS = 90_000
+/** Soft deadline (120s) giving hard multi-hop/WideSearch tasks +30s while reserving 52s+ for synthesis before 180s. */
+const SOFT_DEADLINE_MS = 120_000
 
-/** Hard outer abort timeout (162s) so a hung call never triggers a 180s runner SIGKILL without <hb_result>. */
-const HARD_DEADLINE_MS = 162_000
+/** Hard outer abort timeout (172s) so a hung call never triggers a 180s runner SIGKILL without <hb_result>. */
+const HARD_DEADLINE_MS = 172_000
 
 /** Maximum tool-call rounds per bench task before final synthesis. */
-const BENCH_MAX_ROUNDS = 12
+const BENCH_MAX_ROUNDS = 16
 
 /** Per-tool result preview cap in `trace.jsonl` (well below the 4 MiB trace limit). */
 const TRACE_RESULT_MAX_CHARS = 1_200
@@ -358,7 +358,7 @@ export async function runBench(
       signal: AbortSignal.timeout(HARD_DEADLINE_MS),
       images: prepared.images,
       maxRounds: BENCH_MAX_ROUNDS,
-      toolConcurrency: 2,
+      toolConcurrency: 3,
       advisorInterval: 0,
       deadlineMs: started + SOFT_DEADLINE_MS,
       synthesizeOnLimit: true,
@@ -419,7 +419,7 @@ export async function runBench(
   const elapsedMs = Date.now() - started
   const summary = {
     time: new Date().toISOString(),
-    prompt: scrub(prepared.prompt).slice(0, 200),
+    prompt: scrub(prepared.prompt).slice(0, 600),
     elapsedMs,
     rounds,
     toolCalls,
@@ -427,7 +427,8 @@ export async function runBench(
     usage: usageTotals,
     images: prepared.images.length,
     files: prepared.files.length,
-    answer: answer.slice(0, 400),
+    answerLength: answer.length,
+    answer: answer.slice(0, 800),
   }
   await writeFile(join(workdir, 'timing.json'), JSON.stringify(summary) + '\n', 'utf8')
   if (historyFile !== undefined) {

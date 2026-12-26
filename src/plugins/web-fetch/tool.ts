@@ -29,7 +29,7 @@ const BATCH_DEFAULT_MAX_CHARS = 2500
 const MAX_BATCH_URLS = 10
 
 /** Pages fetched at once by `web_fetch_many`. */
-const BATCH_CONCURRENCY = 2
+const BATCH_CONCURRENCY = 3
 
 /** Cap on cached raw pages per tool instance to keep memory bounded. */
 const PAGE_CACHE_LIMIT = 60
@@ -262,12 +262,29 @@ function omittedImageHint(tail: string): string {
   return urls.length > 0 ? `\n[omitted images: ${urls.join(' , ')}]` : ''
 }
 
-/** Truncate page text and make the cut visible to the model. */
-function clip(content: string, maxChars: number): string {
-  if (content.length <= maxChars) return content
-  const head = safeSlice(content, maxChars)
-  const hint = omittedImageHint(content.slice(head.length))
-  return `${head}\n[text truncated at ${maxChars} chars]${hint}`
+/** Slice a UTF-16-safe window starting at `offset` with length up to `maxChars`. */
+function safeSliceWindow(text: string, offset: number, maxChars: number): { slice: string; start: number; end: number } {
+  let start = Math.max(0, Math.min(text.length, Math.floor(offset)))
+  if (start > 0 && start < text.length) {
+    const code = text.charCodeAt(start)
+    if (code >= 0xdc00 && code <= 0xdfff) start--
+  }
+  const remaining = text.slice(start)
+  const slice = safeSlice(remaining, maxChars)
+  return { slice, start, end: start + slice.length }
+}
+
+/** Truncate page text (with optional continuation offset) and make the cut visible to the model. */
+function clip(content: string, maxChars: number, offset = 0): string {
+  if (offset <= 0 && content.length <= maxChars) return content
+  if (offset >= content.length) {
+    return `[offset ${offset} exceeds page length (${content.length} chars)]`
+  }
+  const { slice, start, end } = safeSliceWindow(content, offset, maxChars)
+  const prefix = start > 0 ? `[continued from char ${start}/${content.length}]\n` : ''
+  if (end >= content.length) return `${prefix}${slice}`
+  const hint = omittedImageHint(content.slice(end))
+  return `${prefix}${slice}\n[text truncated at ${maxChars} chars] [total ${content.length} chars; pass offset=${end} to continue]${hint}`
 }
 
 /** Format one fetch result for the model. */
@@ -276,6 +293,7 @@ function formatFetchResult(
   requestedUrl: string,
   maxChars: number,
   focus = '',
+  offset = 0,
 ): string {
   const header = [
     `URL: ${result.url || requestedUrl}`,
@@ -285,7 +303,7 @@ function formatFetchResult(
   if (result.pagination?.last !== undefined) header.push(`Last page: ${result.pagination.last}`)
   const cleaned = cleanContent(result.content)
   const body = focus !== '' ? focusContent(cleaned, focus).text : cleaned
-  return `${header.join('\n')}\n\n${clip(body, maxChars)}`
+  return `${header.join('\n')}\n\n${clip(body, maxChars, offset)}`
 }
 
 /**
@@ -400,6 +418,11 @@ export function apply(ctx: Context, config: Config = {}): void {
           description: `Max chars (default ${SINGLE_DEFAULT_MAX_CHARS}).`,
         },
         focus: { type: 'string', description: 'Keywords to extract matching excerpts on long pages.' },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Start char offset for continuing a truncated page from cache (default 0).',
+        },
         provider,
       },
       required: ['url'],
@@ -414,10 +437,14 @@ export function apply(ctx: Context, config: Config = {}): void {
         throw new Error('focus must be a string')
       }
       const focus = typeof args.focus === 'string' ? args.focus.trim() : ''
+      if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isFinite(args.offset) || args.offset < 0)) {
+        throw new Error('offset must be a non-negative integer')
+      }
+      const offset = typeof args.offset === 'number' ? Math.floor(args.offset) : 0
 
       const result = await fetchCached(url.toString(), explicitProvider, signal)
 
-      return formatFetchResult(result, url.toString(), maxChars, focus)
+      return formatFetchResult(result, url.toString(), maxChars, focus, offset)
     },
   }), 'tool:web_fetch')
 

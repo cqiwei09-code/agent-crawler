@@ -117,10 +117,13 @@ plugins:
   - id: tool-subagent
     name: tool-subagent
     config:
-      # Run up to 2 subtasks concurrently with 1 tool at a time inside each,
-      # cutting multi-entity wall time in half while keeping peak HTTPS concurrency <= 2.
-      concurrency: 2
+      # Run up to 3 subtasks concurrently (1 tool at a time inside each) so 3-4
+      # subtask batches finish in ~1 wave without blowing the parent's clock.
+      concurrency: 3
       toolConcurrency: 1
+      maxRounds: 4
+      softDeadlineMs: 42000
+      hardTimeoutMs: 55000
 
   - id: tool-read-image
     name: tool-read-image

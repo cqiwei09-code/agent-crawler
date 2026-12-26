@@ -39,15 +39,15 @@ const DEFAULT_SOFT_DEADLINE_MS = 38_000
 const DEFAULT_HARD_TIMEOUT_MS = 48_000
 
 /** Maximum characters retained from each subtask's distilled report. */
-const DISTILLED_MAX_CHARS = 1_400
+const DISTILLED_MAX_CHARS = 3_600
 
 /** Focused researcher system prompt used inside isolated child sessions. */
 export const SUBAGENT_SYSTEM_PROMPT = `你是受主代理调度的专项研究子代理，只负责独立查清分配给你的单一子任务。
 
 执行准则：
-1. 直奔一手权威来源（官网公告、原始论文/决议、主流媒体报道、权威归档），通常 1～3 轮完成。
-2. 抓长网页优先带 focus 参数；遇到 403/反爬/登录墙绝不重复硬抓，立即换角度改搜媒体专访、转载全文、开源归档或用 site: 查索引摘要。
-3. 只输出提纯后的高密度证据摘要（300 字以内），包含：
+1. 直奔一手权威来源（官网公告、原始论文/决议、主流媒体报道、权威归档），通常 1～4 轮完成。
+2. 抓长网页优先带 focus 或 offset 续读参数；遇到 403/反爬/登录墙绝不重复硬抓，立即换角度改搜媒体专访、转载全文、开源归档或用 site: 查索引摘要。
+3. 输出提纯后的高密度证据：单事实查证保持 300 字以内；若子任务要求汇总多条列表/表格记录，完整保留每条记录的关键字段，不省略。需包含：
    - 明确结论（精确日期、数字、单位、原文字段、姓名/学历等）；
    - 关键原文短引（如需逐字核对）；
    - 一手来源标题与完整 URL；
@@ -197,6 +197,7 @@ export function apply(ctx: Context, config: SubagentPluginConfig = {}): void {
             ...(toolConcurrency === undefined ? {} : { toolConcurrency }),
             deadlineMs: started + softDeadlineMs,
             synthesizeOnLimit: true,
+            preserveCacheOnSynthesis: true,
             compactHistory: false,
             abortOnStall: true,
             onToolCall: () => {

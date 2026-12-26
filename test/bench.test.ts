@@ -1439,3 +1439,91 @@ test('projectMessagesAtCheckpoints freezes prefix across R1-R4 and R5-R8, folds 
   assert.deepEqual(r6, r5)
   assert.deepEqual(r8, r5)
 })
+
+test('projectMessagesAtCheckpoints preserves structured Markdown tables up to 16k chars and supports R13 checkpoint', async () => {
+  const {
+    createSystemMessage,
+    createUserMessage,
+    createAssistantMessage,
+    createToolResultMessage,
+  } = await import('../src/core/llm/index.ts')
+
+  const tablePage = 'URL: https://example.com/hotels\nTitle: Hotels\n\n| Name | District | Code | Address |\n|---|---|---|---|\n'
+    + Array.from({ length: 120 }, (_, i) => `| Hotel ${i + 1} | Chaoyang | 1150${String(i + 1).padStart(3, '0')} | Road No. ${i + 1} |`).join('\n')
+  assert.ok(tablePage.length > 4500 && tablePage.length < 16000)
+
+  const prosePage = 'URL: https://example.com/prose\nTitle: Prose\n\n' + 'Long prose paragraph sentence without tables. '.repeat(200)
+  assert.ok(prosePage.length > 4500)
+
+  const makeRound = (n: number, toolName: string, output: string) => ([
+    createAssistantMessage({
+      content: [{ type: 'tool-call', id: ToolCallId(`tc-t-${n}`), name: toolName, arguments: '{}' }],
+      source: { kind: 'model', provider: 'mock', model: 'mock-1' },
+    }),
+    createToolResultMessage({
+      callId: ToolCallId(`tc-t-${n}`),
+      content: [{ type: 'text', text: output }],
+      isError: false,
+    }),
+  ])
+
+  const rounds: any[] = []
+  rounds.push(...makeRound(1, 'web_fetch', tablePage))
+  rounds.push(...makeRound(2, 'web_fetch', prosePage))
+  for (let r = 3; r <= 12; r++) {
+    rounds.push(...makeRound(r, 'web_fetch', prosePage))
+  }
+
+  const messages = [
+    createSystemMessage('sys'),
+    createUserMessage({ content: [{ type: 'text', text: 'q' }], source: { kind: 'user' } }),
+    ...rounds,
+  ]
+
+  // At R5, structured table in R1 stays 100% intact while prose in R2 is compacted
+  const r5 = projectMessagesAtCheckpoints(messages, 5)
+  assert.equal((r5[3]!.content[0] as { text: string }).text, tablePage)
+  assert.match((r5[5]!.content[0] as { text: string }).text, /\[历史长页已折叠中间/)
+
+  // R9-R12 freeze cutoff at R7; R13 advances cutoff to R11 (compacting R8-R11 prose while keeping R1 table intact)
+  const r12 = projectMessagesAtCheckpoints(messages, 12)
+  const r13 = projectMessagesAtCheckpoints(messages, 13)
+  assert.equal((r12[3]!.content[0] as { text: string }).text, tablePage)
+  assert.equal((r13[3]!.content[0] as { text: string }).text, tablePage)
+  // Round 10 tool result is at index 2 + 9*2 + 1 = 21
+  assert.equal((r12[21]!.content[0] as { text: string }).text, prosePage)
+  assert.match((r13[21]!.content[0] as { text: string }).text, /\[历史长页已折叠中间/)
+})
+
+test('web_fetch supports offset pagination from pageCache and agent-loop allows offset continuation', async () => {
+  const ctx = new Context()
+  try {
+    const { WebFetchService } = await import('../src/plugins/web-fetch/service.ts')
+    const webFetchTool = await import('../src/plugins/web-fetch/tool.ts')
+    let fetchCount = 0
+    const longBody = Array.from({ length: 120 }, (_, i) => `ROW-${String(i + 1).padStart(3, '0')}: item value ${i + 1}`).join('\n')
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'mock', fallbacks: [] })
+    ctx.webFetch.register({
+      name: 'mock',
+      async fetch(req) {
+        fetchCount++
+        return { url: req.url, title: 'Long Table', content: longBody }
+      },
+    })
+    await ctx.plugin(webFetchTool)
+
+    const first = await ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://example.com/long', max_chars: 1000 }))
+    assert.equal(typeof first, 'string')
+    const match = /pass offset=(\d+) to continue/.exec(first as string)
+    assert.ok(match, 'should include continuation offset hint')
+    const nextOffset = Number(match[1])
+
+    const second = await ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://example.com/long', max_chars: 1000, offset: nextOffset }))
+    assert.equal(typeof second, 'string')
+    assert.match(second as string, /\[continued from char/)
+    assert.equal(fetchCount, 1, 'second chunk must hit in-memory pageCache with 0 extra network calls')
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
