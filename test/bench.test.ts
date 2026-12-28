@@ -1710,3 +1710,69 @@ test('read_file pretty-prints minified single-line JSON >2000 chars and extracts
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('AgentLoop appends matching tool_result messages when skipping tools past deadlineMs + 5s before synthesis', async () => {
+  const ctx = new Context()
+  try {
+    let llmCalls = 0
+    let toolExecs = 0
+    let seenSynthesisMessages: readonly any[] = []
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(LlmService)
+    ctx.llm.registerAdapter({
+      provider: 'mock',
+      async complete(req) {
+        llmCalls++
+        if (llmCalls === 1) {
+          return {
+            content: [{ type: 'tool-call', id: ToolCallId('c1'), name: 'slow_tool', arguments: '{}' }],
+            finishReason: { kind: 'tool-calls' },
+          }
+        }
+        if (llmCalls === 2) {
+          return {
+            content: [{ type: 'tool-call', id: ToolCallId('c2'), name: 'slow_tool', arguments: '{}' }],
+            finishReason: { kind: 'tool-calls' },
+          }
+        }
+        seenSynthesisMessages = req.messages
+        return {
+          content: [{ type: 'text', text: 'synthesized cleanly' }],
+          finishReason: { kind: 'stop' },
+        }
+      },
+    })
+    await ctx.plugin(AgentLoop)
+    await ctx.plugin(AgentService, { provider: 'mock', model: 'm' })
+    ctx.tools.register({
+      name: 'slow_tool',
+      description: 'test tool',
+      parameters: { type: 'object', properties: {} },
+      async execute() {
+        toolExecs++
+        return 'ok'
+      },
+    })
+    const realNow = Date.now
+    const fakeNow = 1_000_000
+    Date.now = () => (llmCalls >= 2 ? fakeNow + 10_000 : fakeNow)
+    try {
+      const answer = await ctx.agent.run('test question', {
+        maxRounds: 5,
+        deadlineMs: fakeNow + 1_000,
+        synthesizeOnLimit: true,
+        advisorInterval: 0,
+      })
+      assert.equal(answer, 'synthesized cleanly')
+      assert.equal(toolExecs, 1, 'round 2 tool must be skipped past deadlineMs + 5s')
+      const c2Result = seenSynthesisMessages.find((m) => m.role === 'tool' && String(m.toolCallId) === 'c2')
+      assert.ok(c2Result, 'skipped tool call c2 must have a synthetic tool_result message before synthesis')
+    } finally {
+      Date.now = realNow
+    }
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

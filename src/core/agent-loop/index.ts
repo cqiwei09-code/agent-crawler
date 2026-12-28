@@ -1085,7 +1085,28 @@ export class AgentLoop extends Service {
 
       // If this round's LLM call already ran well past deadlineMs, skip executing
       // new tools and jump straight to final synthesis instead of risking hard abort.
+      // Must still append a matching tool/result for every tool_call_id so the
+      // OpenAI/DeepSeek wire protocol never rejects synthesis with HTTP 400.
       if (round > 1 && options.deadlineMs !== undefined && Date.now() >= options.deadlineMs + 5_000) {
+        const skippedText = '[已达到时间预算上限，跳过本次工具调用，请直接基于已有证据输出最终答案]'
+        for (const call of calls) {
+          session.append('tool/call', {
+            turn,
+            step: round,
+            callId: call.id,
+            name: call.name,
+            arguments: call.arguments,
+          })
+          session.append('tool/result', {
+            turn,
+            step: round,
+            message: createToolResultMessage({
+              callId: call.id,
+              content: [{ type: 'text', text: skippedText }],
+              isError: false,
+            }),
+          }, { surfaceOp: 'append' })
+        }
         break
       }
 
