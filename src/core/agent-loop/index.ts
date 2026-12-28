@@ -68,7 +68,7 @@ export interface RunOptions {
    *   folds stale web_search signposts to compact 1-line digests, trims only oversized (>4500c)
    *   stale fetches while keeping normal primary pages untouched, and retains the latest 2 tool images.
    */
-  historyCompaction?: 'none' | 'sliding' | 'checkpoint'
+  historyCompaction?: 'none' | 'sliding' | 'checkpoint' | 'subagent'
   /** Optional specialized system prompt (used by isolated research subagents). */
   systemPromptOverride?: string
   /** Tool names excluded from this turn's schema (prevents subagent recursion). */
@@ -88,12 +88,20 @@ export interface RunOptions {
   }
 }
 
-interface ParentTurnContext {
+export interface ParentTurnContext {
   onUsage?: (usage: TokenUsage) => void
   onSubagentTool?: RunOptions['onSubagentTool']
+  deadlineMs?: number
+  excludeTools?: readonly string[]
+  blockedHosts?: Map<string, number>
 }
 
 const parentTurnStorage = new AsyncLocalStorage<ParentTurnContext>()
+
+/** Read active root-turn supervision context (used by research_subtasks to inherit deadline, blockedHosts, and excludeTools). */
+export function getParentTurnContext(): ParentTurnContext | undefined {
+  return parentTurnStorage.getStore()
+}
 
 /** Selected provider/model route for a session. */
 export interface AgentRoute {
@@ -267,7 +275,7 @@ function queriesAreSimilar(left: string, right: string): boolean {
   if (a.size === 0 || b.size === 0) return false
   let shared = 0
   for (const term of a) if (b.has(term)) shared++
-  return shared / (a.size + b.size - shared) >= 0.55
+  return shared / (a.size + b.size - shared) >= 0.72
 }
 
 /** Read the `query` argument of one tool call. */
@@ -450,6 +458,8 @@ function foldJsonToolText(text: string): string | undefined {
   for (const candidate of candidates) {
     const raw = candidate.raw.trim()
     if (raw === '') continue
+    // Never destroy a long Markdown article just because it embeds a small ```json snippet.
+    if (raw.length < text.length * 0.5) continue
     let parsed: unknown
     try {
       parsed = JSON.parse(raw)
@@ -618,6 +628,56 @@ function compactSearchToolText(text: string): string {
  *   only oversized (> 4500 chars) dumps trim to head (2200) + tail (1000) or compact JSON.
  * - The latest 2 tool-returned images (`read_image`) stay visible; older extra images drop.
  */
+/** Lightweight round-3 compaction for short-lived subagents (3-4 rounds) so raw 20k pages do not compound quadratically. */
+function projectMessagesForSubagent(
+  messages: readonly Message[],
+  round: number,
+): Message[] {
+  if (round < 3) return [...messages]
+  const assistantIndices: number[] = []
+  const toolNameByCallId = new Map<string, string>()
+  for (let index = 0; index < messages.length; index++) {
+    const msg = messages[index]
+    if (msg?.role === 'assistant') {
+      assistantIndices.push(index)
+      for (const block of msg.content) {
+        if (block.type === 'tool-call') toolNameByCallId.set(String(block.id), block.name)
+      }
+    }
+  }
+  const compactUpTo = round >= 4 ? 2 : 1
+  if (assistantIndices.length <= compactUpTo) return [...messages]
+  const cutoffIndex = assistantIndices[compactUpTo] ?? 0
+  return messages.map((message, index) => {
+    if (message.role !== 'tool' || index >= cutoffIndex) return message
+    const toolName = toolNameByCallId.get(String(message.toolCallId)) ?? ''
+    let changed = false
+    const compacted: ContentBlock[] = []
+    for (const block of message.content) {
+      if (block.type === 'text') {
+        if (toolName === 'web_search' && block.text.length > 500) {
+          const digest = compactSearchToolText(block.text)
+          if (digest.length < block.text.length) {
+            changed = true
+            compacted.push({ type: 'text', text: digest })
+            continue
+          }
+        } else if ((toolName === 'web_fetch' || toolName === 'web_fetch_many') && block.text.length > 4_000) {
+          changed = true
+          const omitted = block.text.length - 2_000 - 800
+          compacted.push({
+            type: 'text',
+            text: `${safeSliceStart(block.text, 2_000)}\n...[子代理历史长页已折叠中间 ${omitted} 字符]...\n${safeSliceTail(block.text, 800)}`,
+          })
+          continue
+        }
+      }
+      compacted.push(block)
+    }
+    return changed ? { ...message, content: compacted } : message
+  })
+}
+
 export function projectMessagesAtCheckpoints(
   messages: readonly Message[],
   round: number,
@@ -641,9 +701,10 @@ export function projectMessagesAtCheckpoints(
   if (assistantIndices.length <= compactUpToRound) return [...messages]
   const cutoffIndex = assistantIndices[compactUpToRound] ?? 0
 
-  // Keep the latest 2 tool-returned images intact across checkpoints.
+  // Scan only < cutoffIndex so arrival of a newer image after the checkpoint
+  // never mutates earlier prefix messages and breaks KV prompt cache.
   const toolImageIndices: number[] = []
-  for (let index = 0; index < messages.length; index++) {
+  for (let index = 0; index < cutoffIndex; index++) {
     const msg = messages[index]
     if (msg?.role === 'tool' && msg.content.some((block) => block.type === 'image')) {
       toolImageIndices.push(index)
@@ -713,6 +774,22 @@ export function projectMessagesAtCheckpoints(
           compacted.push({
             type: 'text',
             text: `${safeSliceStart(block.text, keepHead)}\n...[历史长页已折叠中间 ${omitted} 字符]...\n${safeSliceTail(block.text, keepTail)}`,
+          })
+          continue
+        } else if (toolName === 'research_subtasks' && block.text.length > 8_000) {
+          changed = true
+          const omitted = block.text.length - 5_500 - 1_500
+          compacted.push({
+            type: 'text',
+            text: `${safeSliceStart(block.text, 5_500)}\n...[历史子任务报告已折叠中间 ${omitted} 字符]...\n${safeSliceTail(block.text, 1_500)}`,
+          })
+          continue
+        } else if (toolName === 'read_file' && block.text.length > 6_000) {
+          changed = true
+          const omitted = block.text.length - 3_500 - 1_200
+          compacted.push({
+            type: 'text',
+            text: `${safeSliceStart(block.text, 3_500)}\n...[历史文件内容已折叠中间 ${omitted} 字符]...\n${safeSliceTail(block.text, 1_200)}`,
           })
           continue
         }
@@ -910,12 +987,16 @@ export class AgentLoop extends Service {
     tools: readonly ToolSchema[],
   ): Promise<string> {
     if (options.isSubagent !== true) {
+      const sharedBlockedHosts = new Map<string, number>()
       return parentTurnStorage.run(
         {
           ...(options.onUsage === undefined ? {} : { onUsage: options.onUsage }),
           ...(options.onSubagentTool === undefined ? {} : { onSubagentTool: options.onSubagentTool }),
+          ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
+          ...(options.excludeTools === undefined ? {} : { excludeTools: options.excludeTools }),
+          blockedHosts: sharedBlockedHosts,
         },
-        () => this.executeTurn(session, turn, question, route, options, tools),
+        () => this.executeTurn(session, turn, question, route, options, tools, sharedBlockedHosts),
       )
     }
     return this.executeTurn(session, turn, question, route, options, tools)
@@ -929,6 +1010,7 @@ export class AgentLoop extends Service {
     route: AgentRoute,
     options: AskOptions,
     tools: readonly ToolSchema[],
+    sharedBlockedHosts?: Map<string, number>,
   ): Promise<string> {
     const parentCtx = options.isSubagent === true ? parentTurnStorage.getStore() : undefined
     const reportUsage = (usage: TokenUsage): void => {
@@ -945,7 +1027,7 @@ export class AgentLoop extends Service {
     }), { surfaceOp: 'append' })
 
     const seenCalls = new Set<string>()
-    const blockedHosts = new Map<string, number>()
+    const blockedHosts = sharedBlockedHosts ?? parentCtx?.blockedHosts ?? new Map<string, number>()
     const seenSearchUrls = new Set<string>()
     const fetchedUrls = new Set<string>()
     const completeFetchedUrls = new Set<string>()
@@ -970,9 +1052,11 @@ export class AgentLoop extends Service {
       const compactionMode = options.historyCompaction ?? (options.compactHistory === true ? 'sliding' : 'none')
       const messages = compactionMode === 'checkpoint'
         ? projectMessagesAtCheckpoints(derived, round)
-        : compactionMode === 'sliding'
-          ? projectMessagesForLlm(derived, round)
-          : derived
+        : compactionMode === 'subagent'
+          ? projectMessagesForSubagent(derived, round)
+          : compactionMode === 'sliding'
+            ? projectMessagesForLlm(derived, round)
+            : derived
 
       const result = await this.ctx.llm.complete({
         provider: route.provider,
@@ -991,7 +1075,19 @@ export class AgentLoop extends Service {
       }, { surfaceOp: 'append' })
 
       const calls = toolCallsOf(result.message)
-      if (calls.length === 0) return textOf(result.message.content).trim()
+      if (calls.length === 0) {
+        const directText = textOf(result.message.content).trim()
+        if (directText.length > 0) return directText
+        // Guard against empty stop / max-tokens cutoff so we never emit an empty answer.
+        if (options.synthesizeOnLimit === true) break
+        return directText
+      }
+
+      // If this round's LLM call already ran well past deadlineMs, skip executing
+      // new tools and jump straight to final synthesis instead of risking hard abort.
+      if (round > 1 && options.deadlineMs !== undefined && Date.now() >= options.deadlineMs + 5_000) {
+        break
+      }
 
       // Run the calls of one assistant turn concurrently. Independent tool
       // calls (for example several read_image or web_fetch calls) would
@@ -999,8 +1095,10 @@ export class AgentLoop extends Service {
       // Logs are still appended in call order, so replay stays deterministic.
       const toolSignal = options.deadlineMs !== undefined
         ? (() => {
-            const budgetMs = Math.max(8_000, options.deadlineMs + 10_000 - Date.now())
-            const budget = AbortSignal.timeout(budgetMs)
+            const remaining = options.isSubagent === true
+              ? Math.max(3_000, options.deadlineMs - Date.now())
+              : Math.max(4_000, options.deadlineMs + 5_000 - Date.now())
+            const budget = AbortSignal.timeout(remaining)
             return options.signal ? AbortSignal.any([options.signal, budget]) : budget
           })()
         : options.signal
@@ -1107,10 +1205,9 @@ export class AgentLoop extends Service {
         if (!isError && (call.name === 'web_fetch' || call.name === 'web_fetch_many')) {
           try {
             const parsed = JSON.parse(call.arguments) as { url?: unknown; urls?: unknown; filter?: unknown }
-            const staysIntactAtCheckpoint = (text: string): boolean => (
-              text.length <= CHECKPOINT_FETCH_THRESHOLD
-              || (isStructuredTableOrList(text) && text.length <= CHECKPOINT_TABLE_THRESHOLD)
-            )
+            // Only lock URLs <= CHECKPOINT_FETCH_THRESHOLD (4500c) that can NEVER be evicted
+            // or shredded at checkpoints, avoiding dead-lock if an older table gets compacted.
+            const guaranteedIntact = (text: string): boolean => text.length <= CHECKPOINT_FETCH_THRESHOLD
             if (typeof parsed.url === 'string') {
               const trimmedUrl = parsed.url.trim()
               fetchedUrls.add(trimmedUrl)
@@ -1122,7 +1219,7 @@ export class AgentLoop extends Service {
                 && !truncated
                 && !blockedShell
                 && preview.trim().length >= 80
-                && staysIntactAtCheckpoint(preview)
+                && guaranteedIntact(preview)
               ) {
                 completeFetchedUrls.add(trimmedUrl)
               }
@@ -1132,8 +1229,8 @@ export class AgentLoop extends Service {
               for (const u of parsed.urls) {
                 if (typeof u === 'string') fetchedUrls.add(u.trim())
               }
-              if (!hasFilter && staysIntactAtCheckpoint(preview)) {
-                for (const section of preview.split(/\n\n---\n\n/)) {
+              if (!hasFilter && guaranteedIntact(preview)) {
+                for (const section of preview.split(/(?:^|\n\n---\n\n)(?=URL:\s*https?:\/\/)/)) {
                   const urlM = /^URL:\s*(https?:\/\/\S+)/m.exec(section)
                   if (urlM?.[1] && !section.includes('ERROR:') && !section.includes('[text truncated at ') && section.trim().length >= 80) {
                     if (!isBlockedOrErrorShell(section)) completeFetchedUrls.add(urlM[1].trim())
@@ -1152,21 +1249,22 @@ export class AgentLoop extends Service {
       // or rounds that yielded no substantial page content. A round only counts
       // as progress when it brings a genuinely new angle or real content.
       let madeProgress = false
-      let repeatedAngle = false
       let gotFreshPrimary = false
+      // Snapshot prior queries before iterating so parallel sibling queries in
+      // the same turn (e.g. WideSearch multi-entity searches) never poison each other.
+      const priorQueriesWindow = recentQueries.slice(-6)
       for (const outcome of outcomes) {
         if (outcome.call.name === 'web_search') totalSearchCalls++
         const dup = outcome.preview.startsWith('[已在本轮执行过') || outcome.preview.startsWith('[该页面完整内容已在前序')
-        const blocked = (outcome.call.name === 'web_fetch' || outcome.call.name === 'web_fetch_many')
-          && isBlockedOrErrorShell(outcome.preview)
+        const blocked = outcome.call.name === 'web_fetch' && isBlockedOrErrorShell(outcome.preview)
         if (outcome.isError || dup || blocked) continue
 
         if (outcome.call.name === 'web_search') {
+          let isRepeatedQuery = false
           const query = queryOf(outcome.call.arguments)
           if (query !== undefined) {
-            const window = recentQueries.slice(-6)
-            if (window.some((prior) => queriesAreSimilar(prior, query))) {
-              repeatedAngle = true
+            if (priorQueriesWindow.some((prior) => queriesAreSimilar(prior, query))) {
+              isRepeatedQuery = true
             } else {
               recentQueries.push(query)
             }
@@ -1179,21 +1277,31 @@ export class AgentLoop extends Service {
           // the same result set again.
           const addsNewContent = !summariesAddNothingNew(summaries, seenSummaryTokens)
           recordSummaryTokens(summaries, seenSummaryTokens)
-          if (!repeatedAngle && urls.length > 0 && addsNewContent) madeProgress = true
-        } else if (outcome.call.name === 'web_fetch' || outcome.call.name === 'web_fetch_many') {
+          if (!isRepeatedQuery && urls.length > 0 && addsNewContent) madeProgress = true
+        } else if (outcome.call.name === 'web_fetch_many') {
+          const sections = outcome.preview.split(/(?:^|\n\n---\n\n)(?=URL:\s*https?:\/\/)/)
+          const hasUsefulSection = sections.some((sec) => (
+            sec.trim().length >= 80 && !sec.includes('ERROR:') && !isBlockedOrErrorShell(sec)
+          ))
+          if (hasUsefulSection) {
+            madeProgress = true
+            gotFreshPrimary = true
+          }
+        } else if (outcome.call.name === 'web_fetch') {
           const substantial = outcome.preview.trim().length >= 80
-          if (outcome.wasCompleteDuplicate) {
-            repeatedAngle = true
-          } else if (!substantial) {
+          if (!substantial && !outcome.wasCompleteDuplicate) {
             const host = hostOf(outcome.call.arguments)
             if (host !== undefined) {
               const domain = registrableDomain(host)
-              const hits = (hostHits.get(domain) ?? 0) + 1
-              hostHits.set(domain, hits)
-              if (hits >= 3) repeatedAngle = true
+              hostHits.set(domain, (hostHits.get(domain) ?? 0) + 1)
             }
           }
           if (substantial && !outcome.wasCompleteDuplicate) {
+            madeProgress = true
+            gotFreshPrimary = true
+          }
+        } else if (outcome.call.name === 'research_subtasks') {
+          if (outcome.preview.includes('[完成 |')) {
             madeProgress = true
             gotFreshPrimary = true
           }
@@ -1229,14 +1337,17 @@ export class AgentLoop extends Service {
         && round > 1
         && round < maxRounds
         && round % advisorInterval === 0
-      const askAdvisor = options.isSubagent !== true && (shouldInjectPivot || periodicAdvisor)
+      const hasAdvisorBudget = options.deadlineMs === undefined || Date.now() < options.deadlineMs - 12_000
+      const askAdvisor = options.isSubagent !== true && hasAdvisorBudget && (shouldInjectPivot || periodicAdvisor)
       let advisorAdvice: string | undefined
       if (askAdvisor) {
+        const advTimeout = AbortSignal.timeout(10_000)
+        const advSignal = options.signal ? AbortSignal.any([options.signal, advTimeout]) : advTimeout
         advisorAdvice = await requestStallAdvice(
           this.ctx.llm,
           route,
           stallSummary(round, maxRounds, question, recentQueries, fetchedUrls, outcomes),
-          options.signal,
+          advSignal,
           reportUsage,
         )
       }
@@ -1254,7 +1365,8 @@ export class AgentLoop extends Service {
             notices.push(`\n[提示：当前第 ${round}/${maxRounds} 轮。若已拿到核心证据，请直接作答；若仍在反复搜索同一方向，请换个思路，或对多个独立子问题使用 research_subtasks 并行查证。]`)
           } else if (searchSpinNudge) {
             notices.push('\n[提示：已多次检索但连续多轮未获得新的一手页面；若目标受限或信息未公开，请立即基于现有证据收敛作答，不要继续空转。]')
-          } else if (nearLimit) {
+          }
+          if (nearLimit && !shouldInjectPivot) {
             notices.push(`\n[提示：当前第 ${round}/${maxRounds} 轮，如已拿到核心证据请下一轮直接给出最终答案]`)
           }
         }
@@ -1302,9 +1414,11 @@ export class AgentLoop extends Service {
       const synthesisRound = Math.min(maxRounds, lastExecutedRound)
       const messages = compactionMode === 'checkpoint'
         ? projectMessagesAtCheckpoints(derived, synthesisRound)
-        : compactionMode === 'sliding'
-          ? projectMessagesForLlm(derived, maxRounds + 1)
-          : derived
+        : compactionMode === 'subagent'
+          ? projectMessagesForSubagent(derived, synthesisRound)
+          : compactionMode === 'sliding'
+            ? projectMessagesForLlm(derived, maxRounds + 1)
+            : derived
       let synthesis = await this.ctx.llm.complete({
         provider: route.provider,
         model: route.model,

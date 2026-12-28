@@ -82,6 +82,9 @@ export class SerperFetchBackend implements FetchBackend {
         signal,
       })
     } catch (error) {
+      if (request.signal?.aborted) {
+        throw new FetchError(`Serper scrape aborted by caller: ${url}`, undefined, false)
+      }
       if (signal.aborted) {
         throw new FetchError(`Serper scrape aborted or timed out: ${url}`, undefined, true)
       }

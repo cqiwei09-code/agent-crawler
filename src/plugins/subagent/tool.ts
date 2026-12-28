@@ -14,6 +14,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { getParentTurnContext } from '../../core/agent-loop/index.ts'
 import type {} from '../../core/agent/index.ts'
 import type {} from '../../core/tools/registry.ts'
 
@@ -168,16 +169,32 @@ export function apply(ctx: Context, config: SubagentPluginConfig = {}): void {
     },
     async execute(rawArgs, parentSignal) {
       const tasks = parseSubtasks(rawArgs)
+      const parentCtx = getParentTurnContext()
+      if (parentCtx?.deadlineMs !== undefined) {
+        const parentRemaining = parentCtx.deadlineMs - Date.now()
+        if (parentRemaining < 18_000) {
+          return '[主任务剩余时间不足 18 秒，不再启动子代理批次，请直接用 web_search/web_fetch 快速补证或基于已有证据收口作答]'
+        }
+      }
+      const inheritedExcludes = [...new Set(['research_subtasks', ...(parentCtx?.excludeTools ?? [])])]
 
       const sections = await mapConcurrent(tasks, concurrency, async (task, index) => {
-        parentSignal?.throwIfAborted()
+        if (parentSignal?.aborted) {
+          return `### 子任务 ${index + 1}/${tasks.length}：${task.title} [因主任务时间预算耗尽已跳过]`
+        }
         const started = Date.now()
         const label = `${index + 1}/${tasks.length}:${task.title}`
         let rounds = 0
         let toolCalls = 0
         let prunedReason: string | undefined
 
-        const timeoutSignal = AbortSignal.timeout(hardTimeoutMs)
+        const parentRemaining = parentCtx?.deadlineMs !== undefined
+          ? Math.max(8_000, parentCtx.deadlineMs + 3_000 - started)
+          : hardTimeoutMs
+        const effHardMs = Math.min(hardTimeoutMs, parentRemaining)
+        const effSoftMs = Math.min(softDeadlineMs, Math.max(8_000, effHardMs - 12_000))
+
+        const timeoutSignal = AbortSignal.timeout(effHardMs)
         const signal = parentSignal
           ? AbortSignal.any([parentSignal, timeoutSignal])
           : timeoutSignal
@@ -192,13 +209,13 @@ export function apply(ctx: Context, config: SubagentPluginConfig = {}): void {
             isSubagent: true,
             subagentLabel: label,
             systemPromptOverride: SUBAGENT_SYSTEM_PROMPT,
-            excludeTools: ['research_subtasks'],
+            excludeTools: inheritedExcludes,
             maxRounds,
             ...(toolConcurrency === undefined ? {} : { toolConcurrency }),
-            deadlineMs: started + softDeadlineMs,
+            deadlineMs: started + effSoftMs,
             synthesizeOnLimit: true,
             preserveCacheOnSynthesis: true,
-            compactHistory: false,
+            historyCompaction: 'subagent',
             abortOnStall: true,
             onToolCall: () => {
               toolCalls++
@@ -218,11 +235,12 @@ export function apply(ctx: Context, config: SubagentPluginConfig = {}): void {
           const clean = safeSlice(distilled.trim() || '(未产出有效结论)', DISTILLED_MAX_CHARS)
           return `### 子任务 ${index + 1}/${tasks.length}：${task.title} [${status} | ${rounds} 轮/${toolCalls} 次工具 | ${elapsed}s]\n${clean}`
         } catch (error) {
-          if (parentSignal?.aborted) throw error
           const elapsed = ((Date.now() - started) / 1_000).toFixed(1)
-          const reason = timeoutSignal.aborted
-            ? `超时已掐断 (${hardTimeoutMs}ms)`
-            : (error instanceof Error ? error.message : String(error))
+          const reason = parentSignal?.aborted
+            ? '主任务时间预算已到提前收敛'
+            : timeoutSignal.aborted
+              ? `超时已掐断 (${effHardMs}ms)`
+              : (error instanceof Error ? error.message : String(error))
           return `### 子任务 ${index + 1}/${tasks.length}：${task.title} [监控止损: ${reason} | ${elapsed}s]\n该支线未能完成，请基于其余子任务证据或换角度补查。`
         }
       })

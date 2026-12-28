@@ -7,8 +7,8 @@
 #   with an early-return grace window so high-recall leads return quickly
 #   without waiting on slow stragglers.
 # - Fetch uses a pure cloud-API fallback chain (`firecrawl -> tavily -> serper
-#   -> deepseek`, generous 25s–30s timeouts so requests finish cleanly without
-#   mid-flight aborts). When Firecrawl hits per-minute 429 rate limits, Tavily/
+#   -> deepseek`, 10s–15s per-backend timeouts with 26s chain budget and
+#   Firecrawl maxConcurrency=4 semaphore). When Firecrawl hits per-minute 429 rate limits, Tavily/
 #   Serper/DeepSeek take over immediately. `web-fetch-http` stays disabled when
 #   any cloud fetch key exists (preventing host-direct TLS failures) and is only
 #   re-enabled in zero-key environments. `standard.yml` keeps all 5 backends.
@@ -118,8 +118,8 @@ plugins:
   - id: tool-subagent
     name: tool-subagent
     config:
-      # Run up to 3 subtasks concurrently (1 tool at a time inside each) so 3-4
-      # subtask batches finish in ~1 wave without blowing the parent's clock.
+      # Run up to 4 subtasks concurrently (1 tool at a time inside each) in 1 wave,
+      # inheriting parent deadline/excludeTools/blockedHosts and round-3 compaction.
       concurrency: 4
       toolConcurrency: 1
       maxRounds: 4

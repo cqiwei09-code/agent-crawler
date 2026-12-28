@@ -50,9 +50,30 @@ function parseIsoDate(value: string | undefined, flag: string): string | undefin
  * Parse the small CLI surface without adding a command-line dependency.
  * Positionals are joined so an unquoted topic can still work.
  */
+/**
+ * Split argv at the bench `prompt` subcommand so prompt text starting with `-`
+ * or `--` (e.g. Markdown bullets) is never parsed as CLI flags by `parseArgs`.
+ */
+function splitBenchPromptArgv(argv: readonly string[]): { head: string[]; benchTail?: string[] } {
+  const hasBenchFlag = argv.some((arg) => arg === '--baseurl' || arg.startsWith('--baseurl=') || arg === '--key' || arg.startsWith('--key='))
+  if (!hasBenchFlag) return { head: [...argv] }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (arg === '--baseurl' || arg === '--key' || arg === '--out' || arg === '--from' || arg === '--to') {
+      i++
+      continue
+    }
+    if (arg === 'prompt') {
+      return { head: argv.slice(0, i), benchTail: argv.slice(i) }
+    }
+  }
+  return { head: [...argv] }
+}
+
 export function parseCli(argv: readonly string[]): CliOptions {
-  const { values, positionals } = parseArgs({
-    args: [...argv],
+  const { head, benchTail } = splitBenchPromptArgv(argv)
+  const { values, positionals: parsedPositionals } = parseArgs({
+    args: head,
     allowPositionals: true,
     options: {
       tui: { type: 'boolean' },
@@ -67,6 +88,7 @@ export function parseCli(argv: readonly string[]): CliOptions {
     },
   })
 
+  const positionals = benchTail === undefined ? parsedPositionals : [...parsedPositionals, ...benchTail]
   const bench = parseBench(values.baseurl, values.key, positionals)
 
   const tui = values.tui === true

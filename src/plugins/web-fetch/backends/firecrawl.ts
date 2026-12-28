@@ -60,6 +60,45 @@ function errorMessage(payload: unknown, fallback: string): string {
  * Returns clean Markdown with navigation and ads removed, which is why it is
  * useful for pages where raw HTML yields mostly menus.
  */
+/** Simple bounded concurrency semaphore respecting AbortSignal (matches Firecrawl maxConcurrency=4). */
+class Semaphore {
+  private active = 0
+  private readonly queue: Array<() => void> = []
+  private readonly limit: number
+  constructor(limit: number) {
+    this.limit = Math.max(1, limit)
+  }
+  async acquire(signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) throw new FetchError('Firecrawl scrape aborted by caller', undefined, false)
+    if (this.active < this.limit) {
+      this.active++
+      return () => this.release()
+    }
+    await new Promise<void>((resolve, reject) => {
+      const onWake = (): void => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }
+      const onAbort = (): void => {
+        const idx = this.queue.indexOf(onWake)
+        if (idx !== -1) this.queue.splice(idx, 1)
+        reject(new FetchError('Firecrawl scrape aborted by caller', undefined, false))
+      }
+      this.queue.push(onWake)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+    this.active++
+    return () => this.release()
+  }
+  private release(): void {
+    this.active--
+    const next = this.queue.shift()
+    if (next) next()
+  }
+}
+
+const firecrawlSemaphore = new Semaphore(4)
+
 export class FirecrawlFetchBackend implements FetchBackend {
   readonly name = 'firecrawl'
   private readonly apiKey: string | undefined
@@ -76,10 +115,12 @@ export class FirecrawlFetchBackend implements FetchBackend {
     const target = parseFetchUrl(request.url)
 
     const url = `${this.baseURL.replace(/\/+$/, '')}/v2/scrape`
+    const release = await firecrawlSemaphore.acquire(request.signal)
     const timeout = AbortSignal.timeout(this.timeoutMs)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
 
     let response: Response
+    let text: string
     try {
       response = await fetch(url, {
         method: 'POST',
@@ -101,14 +142,18 @@ export class FirecrawlFetchBackend implements FetchBackend {
         }),
         signal,
       })
+      text = await response.text()
     } catch (error) {
+      if (request.signal?.aborted) {
+        throw new FetchError(`Firecrawl scrape aborted by caller: ${url}`, undefined, false)
+      }
       if (signal.aborted) {
         throw new FetchError(`Firecrawl scrape aborted or timed out: ${url}`, undefined, true)
       }
       throw new FetchError(`Firecrawl scrape failed: ${(error as Error).message}`, undefined, true)
+    } finally {
+      release()
     }
-
-    const text = await response.text()
     if (!response.ok) {
       let parsed: unknown
       try {

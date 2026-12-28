@@ -371,19 +371,27 @@ export class WebSearchService extends Service {
         return
       }
       let done = false
+      let maxWaitExpired = false
       let graceTimer: ReturnType<typeof setTimeout> | undefined
       let maxTimer: ReturnType<typeof setTimeout> | undefined
+      const batchAbort = new AbortController()
+      const childSignal = request.signal
+        ? AbortSignal.any([request.signal, batchAbort.signal])
+        : batchAbort.signal
+      const childRequest = { ...request, signal: childSignal }
 
       const finish = (): void => {
         if (done) return
         done = true
         if (graceTimer !== undefined) clearTimeout(graceTimer)
         if (maxTimer !== undefined) clearTimeout(maxTimer)
+        batchAbort.abort()
         resolve()
       }
 
       if (names.length > 1 && this.parallelMaxWaitMs > 0) {
         maxTimer = setTimeout(() => {
+          maxWaitExpired = true
           if (byProvider.size > 0) finish()
         }, this.parallelMaxWaitMs)
         maxTimer.unref?.()
@@ -398,7 +406,7 @@ export class WebSearchService extends Service {
           continue
         }
         const startedAt = performance.now()
-        void backend.search(request).then(async (results) => {
+        void backend.search(childRequest).then(async (results) => {
           const quality = qualityOf(request.query, results, request.count)
           this.recordSuccess(name, quality)
           await this.memory()?.record(MEMORY_TOOL, name, category, {
@@ -409,7 +417,7 @@ export class WebSearchService extends Service {
             byProvider.set(name, results)
             if (results.length > 0) usefulCount++
             settledCount++
-            if (settledCount === names.length) {
+            if (settledCount === names.length || (maxWaitExpired && results.length > 0)) {
               finish()
             } else if (names.length > 1 && usefulCount >= 2 && graceTimer === undefined && this.parallelGraceMs >= 0) {
               graceTimer = setTimeout(finish, this.parallelGraceMs)

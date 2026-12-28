@@ -331,6 +331,7 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
           body,
           signal,
         })
+        text = await response.text()
       } catch (error) {
         if (request.signal?.aborted) {
           throw new Error(`${this.label} request aborted or timed out: ${url}`)
@@ -342,8 +343,6 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
         if (signal.aborted) throw new Error(`${this.label} request aborted or timed out: ${url}`)
         throw new Error(`${this.label} request failed: ${(error as Error).message}`)
       }
-
-      text = await response.text()
       if (!response.ok) {
         const hardQuota = response.status === 429 && /model_limit|达到模型调用上限/i.test(text)
         if (attempt < MAX_ATTEMPTS && isTransientStatus(response.status) && !hardQuota && !request.signal?.aborted) {

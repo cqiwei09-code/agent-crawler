@@ -32,11 +32,11 @@ import { registerAttachedImages } from '../tools/read-image.ts'
 import { BENCH_PRESET_FILE, loadPresetFile } from './preset-loader.ts'
 import { resolvePresetPlugin } from './preset-resolver.ts'
 
-/** Soft deadline (120s) giving hard multi-hop/WideSearch tasks +30s while reserving 52s+ for synthesis before 180s. */
-const SOFT_DEADLINE_MS = 120_000
+/** Soft deadline (115s from task start) giving hard tasks +25s while guaranteeing >=55s for synthesis before 170s/180s. */
+const SOFT_DEADLINE_MS = 115_000
 
-/** Hard outer abort timeout (172s) so a hung call never triggers a 180s runner SIGKILL without <hb_result>. */
-const HARD_DEADLINE_MS = 172_000
+/** Hard outer abort timeout (170s from task start including attachment download) so runner SIGKILL at 180s never drops <hb_result>. */
+const HARD_DEADLINE_MS = 170_000
 
 /** Maximum tool-call rounds per bench task before final synthesis. */
 const BENCH_MAX_ROUNDS = 14
@@ -118,7 +118,7 @@ export function makeScrubber(key: string, env: NodeJS.ProcessEnv = process.env):
   const secrets = new Set<string>()
   const trimmedKey = key.trim()
   if (trimmedKey !== '') secrets.add(trimmedKey)
-  for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) {
+  for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
     const value = env[name]?.trim()
     if (!value) continue
     try {
@@ -126,7 +126,9 @@ export function makeScrubber(key: string, env: NodeJS.ProcessEnv = process.env):
       if (proxy.username !== '' || proxy.password !== '') {
         const user = decodeURIComponent(proxy.username)
         const pass = decodeURIComponent(proxy.password)
+        secrets.add(`${proxy.username}:${proxy.password}`)
         secrets.add(`${user}:${pass}`)
+        if (proxy.password !== '') secrets.add(proxy.password)
         if (pass !== '') secrets.add(pass)
       }
     } catch {
@@ -329,9 +331,10 @@ export async function runBench(
     return entry
   }
 
+  const hardDeadlineMs = started + HARD_DEADLINE_MS
   // Download images and files the prompt links, so the model sees the images
   // and the files are readable from the workdir.
-  const prepared = await preparePrompt(options.prompt, attachments, workdir)
+  const prepared = await preparePrompt(options.prompt, attachments, workdir, scrub)
   const releaseAttached = registerAttachedImages(prepared.images)
   if (prepared.images.length > 0 || prepared.files.length > 0) {
     process.stderr.write(`attachments: ${prepared.images.length} image(s), ${prepared.files.length} file(s)\n`)
@@ -354,8 +357,9 @@ export async function runBench(
   }
 
   try {
+    const remainingHardMs = Math.max(5_000, hardDeadlineMs - Date.now())
     answer = await agent.run(prepared.prompt, {
-      signal: AbortSignal.timeout(HARD_DEADLINE_MS),
+      signal: AbortSignal.timeout(remainingHardMs),
       images: prepared.images,
       maxRounds: BENCH_MAX_ROUNDS,
       toolConcurrency: 3,
@@ -400,7 +404,7 @@ export async function runBench(
         }
       },
     } satisfies BenchRunOptions)
-    answer = scrub(answer)
+    answer = scrub(answer).trim() || '未能生成有效回答，请参考检索轨迹。'
     push({ turn, role: 'assistant', content: answer })
   } catch (error) {
     const message = scrub(error instanceof Error ? error.message : String(error))
@@ -443,12 +447,15 @@ export async function runBench(
   const tracePath = join(workdir, 'trace.jsonl')
   await writeFile(tracePath, trace.map((line) => JSON.stringify(line)).join('\n') + '\n', 'utf8')
 
+  const safeAnswer = answer.trim() || '未能生成有效回答。'
   const result = {
-    answer,
+    answer: safeAnswer,
     outputs: [] as Array<{ path: string; content: string }>,
     trace: tracePath,
   }
-  process.stdout.write(`\n<hb_result>${JSON.stringify(result)}</hb_result>\n`)
+  // Escape '<' so a literal '</hb_result>' inside scraped content can never break tag framing.
+  const serializedResult = JSON.stringify(result).replace(/</g, '\\u003c')
+  process.stdout.write(`\n<hb_result>${serializedResult}</hb_result>\n`)
   process.stderr.write(
     `bench task finished in ${elapsedMs}ms (rounds=${rounds}, tools=${toolCalls}, tokens=${usageTotals.totalTokens})\n`,
   )

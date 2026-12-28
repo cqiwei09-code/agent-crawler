@@ -58,6 +58,9 @@ export class DeepSeekFetchBackend implements FetchBackend {
         signal,
       })
     } catch (error) {
+      if (request.signal?.aborted) {
+        throw new FetchError(`DeepSeek fetch aborted by caller: ${url}`, undefined, false)
+      }
       if (signal.aborted) {
         throw new FetchError(`DeepSeek fetch aborted or timed out: ${url}`, undefined, true)
       }

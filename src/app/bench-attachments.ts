@@ -15,14 +15,17 @@
 
 import { writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
+import sharp from 'sharp'
 import type { AttachmentStore, ImageAttachmentRef } from '../plugins/attachment/index.ts'
 import { detectImage } from '../plugins/attachment/index.ts'
+
+const TRANSCODABLE_IMAGE_FORMATS = new Set(['bmp', 'tiff', 'avif', 'heif', 'svg'])
 
 /** Largest image or file this module will download. */
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
 /** Known file extensions treated as downloadable file attachments on plain links. */
-const ATTACHMENT_EXT_PATTERN = /\.(png|jpe?g|webp|gif|csv|tsv|json|jsonl|txt|md|xml|ya?ml|pdf|log)$/i
+const ATTACHMENT_EXT_PATTERN = /\.(png|jpe?g|webp|gif|bmp|tiff?|avif|svg|csv|tsv|json|jsonl|txt|md|xml|ya?ml|pdf|log|xlsx|docx|pptx|zip|py|html?)$/i
 
 /** One link found in the prompt. */
 export interface PromptLink {
@@ -67,7 +70,7 @@ function isAttachmentLink(link: PromptLink): boolean {
   } catch {
     return false
   }
-  return /^(附件|attachment|file)\b/i.test(link.label.trim())
+  return /^(?:附件|(?:attachment|file)\b)/i.test(link.label.trim())
 }
 
 /** Infer a helpful file extension from Content-Type when the URL path has none. */
@@ -91,6 +94,15 @@ function extensionFromContentType(contentType: string): string {
       return '.xml'
     case 'application/pdf':
       return '.pdf'
+    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+      return '.xlsx'
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+      return '.docx'
+    case 'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+      return '.pptx'
+    case 'application/zip':
+    case 'application/x-zip-compressed':
+      return '.zip'
     default:
       return ''
   }
@@ -167,6 +179,7 @@ export async function preparePrompt(
   prompt: string,
   attachments: AttachmentStore,
   workdir: string,
+  scrub: (text: string) => string = scrubSignedUrls,
 ): Promise<PreparedPrompt> {
   const links = findPromptLinks(prompt).filter(isAttachmentLink)
   const images: ImageAttachmentRef[] = []
@@ -180,16 +193,26 @@ export async function preparePrompt(
 
       // Probe raster bytes first: bench asset URLs (`/assets/.../0`) carry no
       // extension, and even plain `[附件 1](...)` links may deliver an image.
+      let imageBytes: Buffer = data
       let detectedMediaType: import('../plugins/attachment/index.ts').ImageMediaType | undefined
       try {
-        detectedMediaType = (await detectImage(data)).mediaType
+        detectedMediaType = (await detectImage(imageBytes)).mediaType
       } catch {
-        detectedMediaType = undefined
+        // Transcode sharp-supported non-admitted formats (bmp/tiff/avif/heif/svg) to PNG.
+        try {
+          const meta = await sharp(imageBytes, { failOn: 'error' }).metadata()
+          if (meta.format !== undefined && TRANSCODABLE_IMAGE_FORMATS.has(meta.format)) {
+            imageBytes = await sharp(imageBytes).png().toBuffer()
+            detectedMediaType = (await detectImage(imageBytes)).mediaType
+          }
+        } catch {
+          detectedMediaType = undefined
+        }
       }
 
       if (detectedMediaType !== undefined) {
         const ref = await attachments.saveImageValidated({
-          data: new Uint8Array(data),
+          data: new Uint8Array(imageBytes),
           mediaType: detectedMediaType,
           name: `attachment-${index}`,
         })
@@ -210,7 +233,7 @@ export async function preparePrompt(
         )
       }
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
+      const reason = scrub(error instanceof Error ? error.message : String(error))
       process.stderr.write(`attachment ${index} (${link.label || 'unnamed'}): ${reason}\n`)
       cleaned = cleaned.replace(link.raw, `[${link.label || `附件 ${index}`}：下载失败（${reason}）]`)
     }

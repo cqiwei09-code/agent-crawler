@@ -1562,3 +1562,151 @@ test('web_fetch cleanContent strips footnote/edit/anchor noise and wiki internal
     await ctx.fiber.dispose()
   }
 })
+
+test('parseCli preserves bench prompts starting with dashes or flags verbatim', () => {
+  const dash = parseCli(['--baseurl', 'https://m.example', '--key', 'k', 'prompt', '- item 1\n--help'])
+  assert.equal(dash.bench?.prompt, '- item 1\n--help')
+  assert.equal(dash.help, false)
+
+  const flagOnly = parseCli(['--baseurl', 'https://m.example', '--key', 'k', 'prompt', '--help'])
+  assert.equal(flagOnly.bench?.prompt, '--help')
+  assert.equal(flagOnly.help, false)
+})
+
+test('web_fetch cleanContent preserves [[PDF]]/[[arXiv]] links, parenthesized Wiki URLs, images, and SPA #/ routes', async () => {
+  const ctx = new Context()
+  try {
+    const { WebFetchService } = await import('../src/plugins/web-fetch/service.ts')
+    const webFetchTool = await import('../src/plugins/web-fetch/tool.ts')
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'mock', fallbacks: [] })
+    const raw = [
+      '## Orbit [edit](https://en.wikipedia.org/w/index.php?title=Mercury_(planet)&action=edit&section=2)',
+      'Links: [[PDF]](https://arxiv.org/pdf/2501.00001) [[arXiv]](https://arxiv.org/abs/2501.00001) [[1]](https://en.wikipedia.org/wiki/Mercury_(planet)#cite_note-1)',
+      'Image: ![diagram](#fig1) and SPA: [Details](#/products/123) and anchor: [Top](#top)',
+      '',
+      '| Name | Link |',
+      '|---|---|',
+      '| [John Smith](https://en.wikipedia.org/wiki/John_Smith_(footballer)) | [Paper](https://example.org/p.pdf) |',
+    ].join('\n')
+    ctx.webFetch.register({
+      name: 'mock',
+      async fetch(req) { return { url: req.url, title: 'Test', content: raw } },
+    })
+    await ctx.plugin(webFetchTool)
+    const out = String(await ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://en.wikipedia.org/wiki/Test' })))
+    assert.doesNotMatch(out, /&action=edit/)
+    assert.match(out, /\[\[PDF\]\]\(https:\/\/arxiv\.org\/pdf\/2501\.00001\)/)
+    assert.match(out, /\[\[arXiv\]\]\(https:\/\/arxiv\.org\/abs\/2501\.00001\)/)
+    assert.doesNotMatch(out, /#cite_note-1/)
+    assert.match(out, /!\[diagram\]\(#fig1\)/)
+    assert.match(out, /\[Details\]\(#\/products\/123\)/)
+    assert.doesNotMatch(out, /\(#top\)/)
+    assert.match(out, /\| John Smith \| \[Paper\]\(https:\/\/example\.org\/p\.pdf\) \|/)
+    assert.doesNotMatch(out, /John Smith\)/)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('FallbackFetchBackend fails over on provider 402 and stops immediately on caller AbortSignal', async () => {
+  const { FallbackFetchBackend } = await import('../src/plugins/web-fetch/fallback.ts')
+  const { FetchError } = await import('../src/plugins/web-fetch/types.ts')
+
+  let backupCalls = 0
+  const chain402 = new FallbackFetchBackend([
+    {
+      name: 'primary',
+      async fetch() { throw new FetchError('out of credits', 402, false) },
+    },
+    {
+      name: 'backup',
+      async fetch(req) {
+        backupCalls++
+        return { url: req.url, title: 'OK', content: 'Valid content '.repeat(80) }
+      },
+    },
+  ])
+  const ok = await chain402.fetch({ url: 'https://example.com/a' })
+  assert.equal(backupCalls, 1)
+  assert.match(ok.content, /Valid content/)
+
+  let abortBackupCalls = 0
+  const ac = new AbortController()
+  const chainAbort = new FallbackFetchBackend([
+    {
+      name: 'primary',
+      async fetch() {
+        ac.abort()
+        throw new FetchError('aborted', undefined, true)
+      },
+    },
+    {
+      name: 'backup',
+      async fetch(req) {
+        abortBackupCalls++
+        return { url: req.url, title: 'Should not run', content: 'x'.repeat(1000) }
+      },
+    },
+  ])
+  await assert.rejects(() => chainAbort.fetch({ url: 'https://example.com/b', signal: ac.signal }))
+  assert.equal(abortBackupCalls, 0)
+})
+
+test('read_file pretty-prints minified single-line JSON >2000 chars and extracts OOXML .docx via node:zlib', async () => {
+  const { mkdtemp, rm, writeFile: writeFileFs } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { deflateRawSync } = await import('node:zlib')
+  const toolReadFile = await import('../src/tools/read-file.ts')
+
+  const dir = await mkdtemp(join(tmpdir(), 'readfile-test-'))
+  const ctx = new Context()
+  try {
+    // 1. Minified single-line JSON > 2500 chars
+    const bigObj: Record<string, string> = {}
+    for (let i = 0; i < 80; i++) bigObj[`key_${i}`] = `value_${i}_padding_text_for_length`
+    await writeFileFs(join(dir, 'mini.json'), JSON.stringify(bigObj), 'utf8')
+
+    // 2. Minimal valid ZIP/DOCX containing word/document.xml (stored deflate)
+    const xml = Buffer.from('<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello OOXML 2025</w:t></w:r></w:p></w:body></w:document>', 'utf8')
+    const nameBuf = Buffer.from('word/document.xml', 'utf8')
+    const comp = deflateRawSync(xml)
+    const lfh = Buffer.alloc(30)
+    lfh.writeUInt32LE(0x04034b50, 0)
+    lfh.writeUInt16LE(20, 4)
+    lfh.writeUInt16LE(8, 8)
+    lfh.writeUInt32LE(comp.length, 18)
+    lfh.writeUInt32LE(xml.length, 22)
+    lfh.writeUInt16LE(nameBuf.length, 26)
+    const cdOffset = lfh.length + nameBuf.length + comp.length
+    const cdh = Buffer.alloc(46)
+    cdh.writeUInt32LE(0x02014b50, 0)
+    cdh.writeUInt16LE(20, 4)
+    cdh.writeUInt16LE(20, 6)
+    cdh.writeUInt16LE(8, 10)
+    cdh.writeUInt32LE(comp.length, 20)
+    cdh.writeUInt32LE(xml.length, 24)
+    cdh.writeUInt16LE(nameBuf.length, 28)
+    cdh.writeUInt32LE(0, 42)
+    const eocd = Buffer.alloc(22)
+    eocd.writeUInt32LE(0x06054b50, 0)
+    eocd.writeUInt16LE(1, 8)
+    eocd.writeUInt16LE(1, 10)
+    eocd.writeUInt32LE(cdh.length + nameBuf.length, 12)
+    eocd.writeUInt32LE(cdOffset, 16)
+    await writeFileFs(join(dir, 'sample.docx'), Buffer.concat([lfh, nameBuf, comp, cdh, nameBuf, eocd]))
+
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(toolReadFile, { root: dir })
+
+    const jsonOut = String(await ctx.tools.execute('read_file', JSON.stringify({ path: 'mini.json', offset: 1, limit: 100 })))
+    assert.match(jsonOut, /"key_79": "value_79_padding_text_for_length"/)
+
+    const docxOut = String(await ctx.tools.execute('read_file', JSON.stringify({ path: 'sample.docx' })))
+    assert.match(docxOut, /Hello OOXML 2025/)
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

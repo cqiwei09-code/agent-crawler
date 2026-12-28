@@ -49,8 +49,13 @@ export class FallbackFetchBackend implements FetchBackend {
     let firstAuthError: FetchError | undefined
     let shortest: FetchResult | undefined
     let failuresAfterAuthBlock = 0
+    const chainDeadline = Date.now() + 26_000
 
     for (const [index, backend] of this.backends.entries()) {
+      if (request.signal?.aborted) {
+        throw new FetchError('fetch aborted by caller', undefined, false)
+      }
+      if (index > 0 && Date.now() >= chainDeadline) break
       const isLast = index === this.backends.length - 1
       try {
         const result = await backend.fetch(request)
@@ -70,15 +75,22 @@ export class FallbackFetchBackend implements FetchBackend {
         }
         if (isLast) break
       } catch (error) {
-        if (!isRetryableFetchError(error)) throw error
+        if (request.signal?.aborted) throw error
+        // Provider out-of-credits (402) should fail over to backup providers instead of aborting the whole chain.
+        const isProviderQuota = error instanceof FetchError && error.status === 402
+        if (!isRetryableFetchError(error) && !isProviderQuota) throw error
         lastError = error
+        const isProviderTransient = error instanceof FetchError && (
+          error.status === 402
+          || error.status === 429
+          || (error.status !== undefined && error.status >= 500)
+          || /timed out|aborted/i.test(error.message)
+        )
         if (error instanceof FetchError && (error.status === 401 || error.status === 403)) {
           firstAuthError ??= error
           failuresAfterAuthBlock++
-        } else if (firstAuthError !== undefined) {
-          // A backup backend also failed after an earlier 401/403 (for example Tavily
-          // returning 200 empty or DeepSeek returning 404); stop sweeping remaining
-          // backends and surface the original 401/403 so callers can trip host breakers.
+        } else if (firstAuthError !== undefined && !isProviderTransient) {
+          // Only count target-side failures (empty/404/shell), not provider 429/timeout.
           failuresAfterAuthBlock++
         }
         if (failuresAfterAuthBlock >= AUTH_BLOCK_STOP_LIMIT) break

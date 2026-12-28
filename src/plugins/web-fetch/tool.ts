@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { isBlockedOrErrorShell } from '../../core/support/web-shell.ts'
 import type { FetchResult } from './types.ts'
 
 /** Cordis plugin name used by diagnostics. */
@@ -204,15 +205,16 @@ function cleanContent(content: string): string {
   // - Inside Markdown table rows (|...|), unwrap encyclopedia internal links
   //   (wikipedia.org/wiki/, baike.baidu.com/item/, fandom.com/wiki/) to plain text
   //   while leaving non-table article/index links untouched.
+  // Balanced 1-level parenthesized URL matcher (handles Wikipedia URLs like /wiki/Mercury_(planet)).
   const denoised = decoded
-    .replace(/\[(?:edit|编辑)\]\([^)\s]+\)/gi, '')
-    .replace(/\[\\?\[[^\]]{1,16}\\?\]\]\([^)\s]+\)/g, '')
-    .replace(/\[[^\]]{1,12}\]\(#cite_[^)\s]+\)/gi, '')
-    .replace(/\[([^\]!][^\]]*)\]\(#[^)\s]+\)/g, '$1')
+    .replace(/(?<!\!)\[(?:edit|编辑)\]\((?:[^()\s]+|\([^()\s]*\))+(?:\s+"[^"]*")?\)/gi, '')
+    .replace(/(?<!\!)\[\\?\[(?:\d{1,4}|[a-z]{1,2}\s?\d{0,3}|note\s?\d+|citation needed|注\s?\d+)\\?\]\]\((?:[^()\s]+|\([^()\s]*\))+(?:\s+"[^"]*")?\)/gi, '')
+    .replace(/(?<!\!)\[[^\]]{1,12}\]\(#(?:cite_|fn|ref)[^)\s]+\)/gi, '')
+    .replace(/(?<!\!)\[([^\]]+)\]\(#(?!\/)[^)\s]+\)/g, '$1')
     .split('\n')
     .map((line) => {
       if (!/^\s*\|.+\|\s*$/.test(line)) return line
-      return line.replace(/\[([^\]!][^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (full, text: string, url: string) => (
+      return line.replace(/(?<!\!)\[([^\]]+)\]\(((?:https?:\/\/)(?:[^()\s]+|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/g, (full, text: string, url: string) => (
         /(?:wikipedia\.org\/wiki\/|baike\.baidu\.com\/item\/|fandom\.com\/wiki\/)/i.test(url)
           ? text
           : full
@@ -232,13 +234,17 @@ function cleanContent(content: string): string {
  * (2 lines before through 3 lines after each hit) so long pages return only
  * the relevant evidence instead of menus and footers.
  */
+const FOCUS_STOPWORDS = new Set(['a', 'an', 'the', 'of', 'in', 'on', 'at', 'to', 'for', 'by', 'or', 'and', 'is', 'as'])
+
 export function focusContent(content: string, focus: string): { text: string; matches: number } {
-  const terms = focus
+  const rawTerms = focus
     .toLowerCase()
     .split(/[\s,|/]+/)
     .map((term) => term.trim())
     .filter((term) => term.length > 0)
-  if (terms.length === 0) return { text: content, matches: 0 }
+  if (rawTerms.length === 0) return { text: content, matches: 0 }
+  const filtered = rawTerms.filter((term) => term.length >= 2 && !FOCUS_STOPWORDS.has(term))
+  const terms = filtered.length > 0 ? filtered : rawTerms
 
   const lines = content.split('\n')
   const picked = new Set<number>()
@@ -253,20 +259,45 @@ export function focusContent(content: string, focus: string): { text: string; ma
     for (let cursor = from; cursor <= to; cursor++) picked.add(cursor)
   }
 
-  if (matches === 0) return { text: content, matches: 0 }
+  if (matches === 0) {
+    return { text: `[focus "${focus}" matched 0 lines; showing page start]\n${content}`, matches: 0 }
+  }
 
-  const intro = safeSlice(content, 500)
   const ordered = [...picked].sort((a, b) => a - b)
   const windows: string[] = []
   let prev = -2
   for (const idx of ordered) {
     if (idx > prev + 1 && windows.length > 0) windows.push('...')
     const line = lines[idx]?.trim() ?? ''
-    if (line.length > 0) windows.push(line)
+    if (line.length === 0) {
+      prev = idx
+      continue
+    }
+    if (line.length > 2_000) {
+      // Single-line JSON/minified HTML: extract character windows around hits instead of dumping from char 0.
+      const lower = line.toLowerCase()
+      const hitPositions: number[] = []
+      for (const term of terms) {
+        let pos = lower.indexOf(term)
+        while (pos !== -1 && hitPositions.length < 8) {
+          hitPositions.push(pos)
+          pos = lower.indexOf(term, pos + term.length + 300)
+        }
+      }
+      hitPositions.sort((a, b) => a - b)
+      for (const pos of hitPositions) {
+        const start = Math.max(0, pos - 250)
+        const end = Math.min(line.length, pos + 450)
+        windows.push(`...${line.slice(start, end)}...`)
+      }
+    } else {
+      windows.push(line)
+    }
     prev = idx
   }
+  const intro = (ordered[0] ?? 0) <= 2 ? '' : `${safeSlice(content, 500)}\n\n`
   return {
-    text: `${intro}\n\n[focused excerpts (${matches} hit(s) for "${focus}")]\n${windows.join('\n')}`,
+    text: `${intro}[focused excerpts (${matches} hit(s) for "${focus}")]\n${windows.join('\n')}`,
     matches,
   }
 }
@@ -357,6 +388,8 @@ export function stripBatchBoilerplate(pages: readonly string[]): string[] {
   }
   const shared = new Set<string>()
   for (const [line, count] of counts) {
+    // Preserve Markdown table headers/separators, headings, and short value lines.
+    if (line.length < 15 || /^\|.*\|$/.test(line) || /^#{1,6}\s/.test(line)) continue
     if (count >= threshold) shared.add(line)
   }
   if (shared.size === 0) return [...pages]
@@ -400,32 +433,65 @@ export function apply(ctx: Context, config: Config = {}): void {
   const pageCache = new Map<string, FetchResult>()
   const inFlight = new Map<string, Promise<FetchResult>>()
 
+  const cacheKeyOf = (rawUrl: string, explicitProvider: string | undefined): string => {
+    try {
+      const u = new URL(rawUrl)
+      u.hash = ''
+      return `${explicitProvider ?? 'auto'}\0${u.toString()}`
+    } catch {
+      return `${explicitProvider ?? 'auto'}\0${rawUrl}`
+    }
+  }
+
+  const raceWithSignal = <T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> => {
+    if (signal === undefined) return promise
+    if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'))
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => reject(signal.reason ?? new Error('aborted'))
+      signal.addEventListener('abort', onAbort, { once: true })
+      promise.then(
+        (val) => { signal.removeEventListener('abort', onAbort); resolve(val) },
+        (err) => { signal.removeEventListener('abort', onAbort); reject(err) },
+      )
+    })
+  }
+
   const fetchCached = async (
     url: string,
     explicitProvider: string | undefined,
     signal: AbortSignal | undefined,
   ): Promise<FetchResult> => {
-    const key = `${explicitProvider ?? 'auto'}\0${url}`
+    const key = cacheKeyOf(url, explicitProvider)
     const hit = pageCache.get(key)
-    if (hit !== undefined) return hit
+    if (hit !== undefined) {
+      // Refresh LRU position so actively paginated pages are not evicted.
+      pageCache.delete(key)
+      pageCache.set(key, hit)
+      return hit
+    }
     const pending = inFlight.get(key)
-    if (pending !== undefined) return pending
+    if (pending !== undefined) return raceWithSignal(pending, signal)
+    // Detach shared fetch from a single subagent's abort signal (capped at 30s) so
+    // one caller timing out cannot abort a sibling waiting on the same URL.
+    const sharedSignal = AbortSignal.timeout(30_000)
     const promise = ctx.webFetch.fetch({
       url,
       ...(explicitProvider === undefined ? {} : { provider: explicitProvider }),
-      ...(signal === undefined ? {} : { signal }),
+      signal: sharedSignal,
     }).then((result) => {
-      if (pageCache.size >= PAGE_CACHE_LIMIT) {
-        const oldest = pageCache.keys().next().value
-        if (oldest !== undefined) pageCache.delete(oldest)
+      if (!isBlockedOrErrorShell(result.content)) {
+        if (pageCache.size >= PAGE_CACHE_LIMIT) {
+          const oldest = pageCache.keys().next().value
+          if (oldest !== undefined) pageCache.delete(oldest)
+        }
+        pageCache.set(key, result)
       }
-      pageCache.set(key, result)
       return result
     }).finally(() => {
       inFlight.delete(key)
     })
     inFlight.set(key, promise)
-    return promise
+    return raceWithSignal(promise, signal)
   }
 
   ctx.effect(() => ctx.tools.register({
@@ -520,7 +586,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       // ~1s each is ten seconds of waiting; three at a time keeps the request
       // rate modest while cutting wall time roughly by the batch width.
       const fetched = await mapWithConcurrency(rawUrls, BATCH_CONCURRENCY, async (rawUrl) => {
-        signal?.throwIfAborted()
+        if (signal?.aborted) {
+          return { ok: false as const, section: `URL: ${String(rawUrl)}\nERROR: skipped (time budget reached)` }
+        }
 
         let url: URL
         try {

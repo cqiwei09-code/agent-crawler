@@ -87,6 +87,9 @@ export class TavilyFetchBackend implements FetchBackend {
         signal,
       })
     } catch (error) {
+      if (request.signal?.aborted) {
+        throw new FetchError(`Tavily extract aborted by caller: ${url}`, undefined, false)
+      }
       if (signal.aborted) {
         throw new FetchError(`Tavily extract aborted or timed out: ${url}`, undefined, true)
       }
