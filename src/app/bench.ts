@@ -39,7 +39,7 @@ const SOFT_DEADLINE_MS = 120_000
 const HARD_DEADLINE_MS = 172_000
 
 /** Maximum tool-call rounds per bench task before final synthesis. */
-const BENCH_MAX_ROUNDS = 12
+const BENCH_MAX_ROUNDS = 14
 
 /** Per-tool result preview cap in `trace.jsonl` (well below the 4 MiB trace limit). */
 const TRACE_RESULT_MAX_CHARS = 1_200
