@@ -1527,3 +1527,38 @@ test('web_fetch supports offset pagination from pageCache and agent-loop allows 
     await ctx.fiber.dispose()
   }
 })
+
+test('web_fetch cleanContent strips footnote/edit/anchor noise and wiki internal URLs inside table rows while preserving normal links', async () => {
+  const ctx = new Context()
+  try {
+    const { WebFetchService } = await import('../src/plugins/web-fetch/service.ts')
+    const webFetchTool = await import('../src/plugins/web-fetch/tool.ts')
+    await ctx.plugin(ToolRegistry)
+    await ctx.plugin(WebFetchService, { provider: 'mock', fallbacks: [] })
+    const rawWiki = [
+      '## Tour Dates [edit](https://en.wikipedia.org/w/index.php?title=Tour&action=edit&section=1)',
+      'See [Official Report](https://example.org/report.pdf) and [Jump to notes](#notes)[[1]](https://en.wikipedia.org/wiki/Tour#cite_note-1).',
+      '',
+      '| Date | City | Venue | Source |',
+      '|---|---|---|---|',
+      '| 2024-05-10 | [Dalian](https://zh.wikipedia.org/wiki/%E5%A4%A7%E9%80%A3%E5%B8%82) | [Dalian Sports Center](https://en.wikipedia.org/wiki/Dalian_Sports_Center) | [Press](https://example.org/dalian) |',
+    ].join('\n')
+    ctx.webFetch.register({
+      name: 'mock',
+      async fetch(req) {
+        return { url: req.url, title: 'Tour', content: rawWiki }
+      },
+    })
+    await ctx.plugin(webFetchTool)
+    const out = String(await ctx.tools.execute('web_fetch', JSON.stringify({ url: 'https://en.wikipedia.org/wiki/Tour' })))
+    assert.doesNotMatch(out, /\[edit\]/)
+    assert.doesNotMatch(out, /#cite_note-1/)
+    assert.doesNotMatch(out, /\(#notes\)/)
+    assert.match(out, /Jump to notes/)
+    assert.doesNotMatch(out, /zh\.wikipedia\.org\/wiki\//)
+    assert.match(out, /\| 2024-05-10 \| Dalian \| Dalian Sports Center \| \[Press\]\(https:\/\/example\.org\/dalian\) \|/)
+    assert.match(out, /\[Official Report\]\(https:\/\/example\.org\/report\.pdf\)/)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})

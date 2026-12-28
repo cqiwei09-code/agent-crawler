@@ -196,7 +196,31 @@ function cleanContent(content: string): string {
       })
     : deduped
 
-  return decoded
+  // Strip Markdown navigation/citation noise that inflates encyclopedia & directory pages
+  // by 40-65% without carrying factual content:
+  // - [edit](...) / [编辑](...) section links
+  // - Footnote reference markers [[1]](...) and [1](#cite_note...)
+  // - Same-page anchor links [text](#anchor) -> text
+  // - Inside Markdown table rows (|...|), unwrap encyclopedia internal links
+  //   (wikipedia.org/wiki/, baike.baidu.com/item/, fandom.com/wiki/) to plain text
+  //   while leaving non-table article/index links untouched.
+  const denoised = decoded
+    .replace(/\[(?:edit|编辑)\]\([^)\s]+\)/gi, '')
+    .replace(/\[\\?\[[^\]]{1,16}\\?\]\]\([^)\s]+\)/g, '')
+    .replace(/\[[^\]]{1,12}\]\(#cite_[^)\s]+\)/gi, '')
+    .replace(/\[([^\]!][^\]]*)\]\(#[^)\s]+\)/g, '$1')
+    .split('\n')
+    .map((line) => {
+      if (!/^\s*\|.+\|\s*$/.test(line)) return line
+      return line.replace(/\[([^\]!][^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (full, text: string, url: string) => (
+        /(?:wikipedia\.org\/wiki\/|baike\.baidu\.com\/item\/|fandom\.com\/wiki\/)/i.test(url)
+          ? text
+          : full
+      ))
+    })
+    .join('\n')
+
+  return denoised
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }

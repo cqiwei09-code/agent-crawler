@@ -103,9 +103,9 @@ plugins:
   - id: tool-web-fetch
     name: tool-web-fetch
     config:
-      # Preserve 20k cap for dense single primary articles while keeping
-      # default single slices at 2800 and paginated batch slices at 3600.
-      maxCharsCap: 20000
+      # 12k denoised cap fits full cleaned tables/articles without context bloat;
+      # pages longer than 12k can continue seamlessly via offset from pageCache.
+      maxCharsCap: 12000
       batchMaxCharsCap: 3600
       blockSearchEngines: true
       # Block useless Jina proxy wrapper URLs; real targets such as Wikipedia
@@ -121,7 +121,7 @@ plugins:
       # subtask batches finish in ~1 wave without blowing the parent's clock.
       concurrency: 4
       toolConcurrency: 1
-      maxRounds: 4
+      maxRounds: 3
       softDeadlineMs: 35000
       hardTimeoutMs: 45000
 
