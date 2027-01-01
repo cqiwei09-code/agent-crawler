@@ -18,13 +18,12 @@ import { SessionStore } from './core/session/index.ts'
 import { SystemPrompt } from './core/system-prompt/index.ts'
 import { ToolRegistry } from './core/tools/registry.ts'
 import { parseCli, usage } from './app/cli.ts'
-import { makeScrubber, runBenchMain } from './app/bench.ts'
 import { loadPresetFile } from './app/preset-loader.ts'
 import { resolvePresetPlugin } from './app/preset-resolver.ts'
 import { runTopic } from './app/run.ts'
 import { runTui } from './app/tui.ts'
 
-/** Repo-root `.env`, fallback when invoked outside the repo (for example by a bench runner). */
+/** Repo-root `.env`, fallback when invoked outside the repo. */
 const REPO_ENV_FILE = fileURLToPath(new URL('../.env', import.meta.url))
 
 /** LLM routes the CLI can select with LLM_PROVIDER. */
@@ -95,20 +94,6 @@ async function main(): Promise<void> {
     process.stdout.write(usage())
     return
   }
-  // Bench mode has no topic; it carries its prompt instead, so the topic
-  // checks below must not run for it.
-  if (options.bench !== undefined) {
-    const scrub = makeScrubber(options.bench.key, process.env)
-    try {
-      process.exitCode = await runBenchMain(options.bench)
-    } catch (error) {
-      const msg = scrub(error instanceof Error ? error.message : String(error))
-      process.stderr.write(`agent-crawler: ${msg}\n`)
-      process.exitCode = 1
-    }
-    return
-  }
-
   if (options.topic !== undefined && options.tui) {
     usageError('a topic cannot be combined with --tui')
     return

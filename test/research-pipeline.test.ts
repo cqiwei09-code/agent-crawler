@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -25,10 +25,6 @@ import { FallbackFetchBackend } from '../src/plugins/web-fetch/fallback.ts'
 import { focusContent } from '../src/plugins/web-fetch/tool.ts'
 import { WebSearchService } from '../src/plugins/websearch/service.ts'
 import * as readImageTool from '../src/tools/read-image.ts'
-import { adaptBenchPreset, inferBenchModel, makeScrubber, runBench, type TraceLine } from '../src/app/bench.ts'
-import { preparePrompt } from '../src/app/bench-attachments.ts'
-import { parseCli } from '../src/app/cli.ts'
-import { BENCH_PRESET_FILE, loadPresetFile } from '../src/app/preset-loader.ts'
 
 /** A valid 1x1 PNG image. */
 const PNG_BYTES = Buffer.from(
@@ -36,148 +32,8 @@ const PNG_BYTES = Buffer.from(
   'base64',
 )
 
-test('bench mode parses baseurl, key and the verbatim prompt', () => {
-  const options = parseCli([
-    '--baseurl', 'https://bench/model/v1',
-    '--key', 'temp-key',
-    'prompt', '求 19 与 23 的和，并把结果写入 answer.txt。',
-  ])
-
-  assert.deepEqual(options.bench, {
-    baseURL: 'https://bench/model/v1',
-    key: 'temp-key',
-    prompt: '求 19 与 23 的和，并把结果写入 answer.txt。',
-  })
-  assert.equal(options.topic, undefined)
-})
-
-test('bench mode keeps attachment links in the prompt', () => {
-  const options = parseCli([
-    '--baseurl', 'u', '--key', 'k',
-    'prompt', '核对金额。![附件 1](https://x/invoice.png) [附件 2](https://x/items.csv)',
-  ])
-  assert.match(options.bench?.prompt ?? '', /!\[附件 1\]\(https:\/\/x\/invoice\.png\)/)
-})
-
-test('bench mode requires both baseurl and key', () => {
-  assert.throws(() => parseCli(['--baseurl', 'u', 'prompt', 'x']), /--key is required/)
-  assert.throws(() => parseCli(['--key', 'k', 'prompt', 'x']), /--baseurl is required/)
-})
-
-test('bench mode requires the prompt subcommand', () => {
-  assert.throws(() => parseCli(['--baseurl', 'u', '--key', 'k', 'ask', 'x']), /expects: --baseurl/)
-})
-
-test('bench mode rejects an empty prompt', () => {
-  assert.throws(() => parseCli(['--baseurl', 'u', '--key', 'k', 'prompt', '  ']), /non-empty prompt/)
-})
-
-test('ordinary topic mode is unaffected', () => {
-  const options = parseCli(['some', 'topic'])
-  assert.equal(options.bench, undefined)
-  assert.equal(options.topic, 'some topic')
-})
-
-test('inferBenchModel decodes model id from runner key and ignores plain keys', () => {
-  const payload = Buffer.from('model:run_abc:ws-1:194:1796869203:deepseek-v4.1-flash').toString('base64url')
-  assert.equal(inferBenchModel(`${payload}.signature`), 'deepseek-v4.1-flash')
-  // Newer runners prefix the token with `pf_` and use a `preflight:` kind.
-  const pfPayload = Buffer.from('preflight:LFLIFFAQALM6XKQWSNAQWFWBHM:image-001:363:1797326417:deepseek-v4.1-flash').toString('base64url')
-  assert.equal(inferBenchModel(`pf_${pfPayload}.signature`), 'deepseek-v4.1-flash')
-  assert.equal(inferBenchModel('sk-plain-api-key'), undefined)
-})
-
-test('adaptBenchPreset enables keyed backends when keys exist and falls back to http when empty', async () => {
-  const raw = await loadPresetFile(BENCH_PRESET_FILE)
-
-  const zeroKey = adaptBenchPreset(raw, {})
-  const searchInZero = zeroKey.plugins.find((p) => p.name === 'tool-web-search')
-  const fetchSvcInZero = zeroKey.plugins.find((p) => p.name === 'web-fetch-service')
-  assert.equal(searchInZero?.disabled, true)
-  assert.deepEqual(fetchSvcInZero?.config, { provider: 'http', fallbacks: [] })
-
-  const fullKey = adaptBenchPreset(raw, {
-    DEEPSEEK_API_KEY: 'ds-test',
-    TAVILY_API_KEY: 'tvly-test',
-    SERPER_API_KEY: 'serp-test',
-    FIRECRAWL_API_KEY: 'fc-test',
-  })
-  const searchInFull = fullKey.plugins.find((p) => p.name === 'tool-web-search')
-  const fetchSvcInFull = fullKey.plugins.find((p) => p.name === 'web-fetch-service')
-  const httpInFull = fullKey.plugins.find((p) => p.name === 'web-fetch-http')
-  assert.equal(searchInFull?.disabled, undefined)
-  // Pure cloud-API fallback chain under bench: firecrawl leads and tavily/serper/deepseek
-  // back it up on 429 rate limits, while host-direct http stays disabled.
-  assert.deepEqual(fetchSvcInFull?.config, {
-    provider: 'firecrawl',
-    fallbacks: ['tavily', 'serper', 'deepseek'],
-  })
-  assert.equal(httpInFull?.disabled, true)
-
-  const noFirecrawl = adaptBenchPreset(raw, {
-    TAVILY_API_KEY: 'tvly-test',
-  })
-  const fetchSvcNoFc = noFirecrawl.plugins.find((p) => p.name === 'web-fetch-service')
-  const httpInNoFc = noFirecrawl.plugins.find((p) => p.name === 'web-fetch-http')
-  assert.deepEqual(fetchSvcNoFc?.config, {
-    provider: 'tavily',
-    fallbacks: [],
-  })
-  assert.equal(httpInNoFc?.disabled, true)
-})
-
-test('preparePrompt detects extensionless image assets, saves CSV assets, keeps web URLs, and scrubs tickets', async () => {
-  const workdir = await mkdtemp(join(tmpdir(), 'bench-prep-'))
-  const ctx = new Context()
-  const server = createServer((req, res) => {
-    if (req.url?.startsWith('/assets/run/ws/0')) {
-      res.writeHead(200, { 'content-type': 'application/octet-stream' })
-      res.end(PNG_BYTES)
-      return
-    }
-    if (req.url?.startsWith('/assets/run/ws/1')) {
-      res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8' })
-      res.end('item,price\napple,10\n')
-      return
-    }
-    res.writeHead(404)
-    res.end('not found')
-  })
-
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const port = (server.address() as AddressInfo).port
-  const base = `http://127.0.0.1:${port}`
-
-  try {
-    await ctx.plugin(LocalAttachmentStore, { root: join(workdir, 'attachments') })
-    const rawPrompt = [
-      '请核对索引图与清单，并参考 [官网说明](https://example.org/guide)。',
-      `![附件 1](${base}/assets/run/ws/0?ticket=secret_ticket_1)`,
-      `[附件 2](${base}/assets/run/ws/1?ticket=secret_ticket_2)`,
-      `![附件 3](${base}/assets/run/ws/2?ticket=secret_ticket_3)`,
-    ].join('\n')
-
-    const prepared = await preparePrompt(rawPrompt, ctx.attachments, workdir)
-    assert.equal(prepared.images.length, 1)
-    assert.equal(prepared.images[0]?.mediaType, 'image/png')
-    assert.equal(prepared.files.length, 1)
-    assert.equal(prepared.files[0], 'attachment-2-1.csv')
-
-    const savedCsv = await readFile(join(workdir, 'attachment-2-1.csv'), 'utf8')
-    assert.equal(savedCsv, 'item,price\napple,10\n')
-
-    // Normal web URLs stay intact; signed tickets are completely scrubbed.
-    assert.match(prepared.prompt, /https:\/\/example\.org\/guide/)
-    assert.doesNotMatch(prepared.prompt, /secret_ticket/)
-  } finally {
-    server.close()
-    await ctx.fiber.dispose()
-    await rm(workdir, { recursive: true, force: true })
-  }
-})
-
 test('read_image tool supports extensionless image URLs via byte inspection', async () => {
-  const workdir = await mkdtemp(join(tmpdir(), 'bench-read-img-'))
+  const workdir = await mkdtemp(join(tmpdir(), 'research-read-img-'))
   const ctx = new Context()
   const server = createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/octet-stream' })
@@ -204,7 +60,7 @@ test('read_image tool supports extensionless image URLs via byte inspection', as
 })
 
 test('read_image resolves bare attachment references to the attached image', async () => {
-  const workdir = await mkdtemp(join(tmpdir(), 'bench-read-attached-'))
+  const workdir = await mkdtemp(join(tmpdir(), 'research-read-attached-'))
   const ctx = new Context()
 
   try {
@@ -233,111 +89,6 @@ test('read_image resolves bare attachment references to the attached image', asy
 
     // After release the same reference must fall back to local-path resolution.
     await assert.rejects(() => ctx.tools.execute('read_image', JSON.stringify({ path: 'attachment' })))
-  } finally {
-    await ctx.fiber.dispose()
-    await rm(workdir, { recursive: true, force: true })
-  }
-})
-
-test('runBench writes valid trace.jsonl when multiple tools finish out of order in parallel', async () => {
-  const workdir = await mkdtemp(join(tmpdir(), 'bench-trace-'))
-  const ctx = new Context()
-
-  try {
-    await ctx.plugin(LlmService)
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(SessionStore)
-    await ctx.plugin(ToolRegistry)
-    await ctx.plugin(LocalAttachmentStore, { root: join(workdir, 'attachments') })
-    await ctx.plugin(AgentLoop)
-    await ctx.plugin(AgentService, { provider: 'mock', model: 'mock-v1' })
-
-    ctx.tools.register({
-      name: 'echo_delay',
-      description: 'Echo text after a delay.',
-      parameters: {
-        type: 'object',
-        properties: { label: { type: 'string' }, ms: { type: 'integer' } },
-        required: ['label', 'ms'],
-      },
-      async execute(raw) {
-        const { label, ms } = raw as { label: string; ms: number }
-        await new Promise((resolve) => setTimeout(resolve, ms))
-        return `result:${label}`
-      },
-    })
-
-    let turnCount = 0
-    ctx.llm.registerAdapter({
-      provider: 'mock',
-      async complete(_req: LlmRequest) {
-        turnCount++
-        if (turnCount === 1) {
-          return {
-            finishReason: { kind: 'tool-calls' },
-            usage: { inputTokens: 120, outputTokens: 30, totalTokens: 150 },
-            content: [
-              {
-                type: 'tool-call',
-                id: ToolCallId('call-slow'),
-                name: 'echo_delay',
-                arguments: JSON.stringify({ label: 'first', ms: 40 }),
-              },
-              {
-                type: 'tool-call',
-                id: ToolCallId('call-fast'),
-                name: 'echo_delay',
-                arguments: JSON.stringify({ label: 'second', ms: 5 }),
-              },
-            ],
-          }
-        }
-        return {
-          finishReason: { kind: 'stop' },
-          usage: { inputTokens: 200, outputTokens: 20, totalTokens: 220 },
-          content: [{ type: 'text', text: 'final answer 42' }],
-        }
-      },
-    })
-
-    const historyFile = join(workdir, 'history.jsonl')
-    const code = await runBench(
-      ctx.agent,
-      { baseURL: 'http://mock', key: 'k', prompt: 'test parallel tools' },
-      workdir,
-      ctx.attachments,
-      historyFile,
-    )
-    assert.equal(code, 0)
-
-    const rawTrace = await readFile(join(workdir, 'trace.jsonl'), 'utf8')
-    const lines = rawTrace.trim().split('\n').map((line) => JSON.parse(line) as TraceLine)
-
-    lines.forEach((record, index) => {
-      assert.equal(record.seq, index)
-      assert.ok(record.turn >= 1)
-      if (record.role === 'tool') {
-        assert.equal(typeof record.name, 'string')
-        assert.equal(typeof record.arguments, 'object')
-        assert.equal(typeof record.result, 'string')
-        assert.notEqual(record.result, '')
-        assert.ok((record.end_time ?? 0) >= record.time)
-      } else {
-        assert.equal(typeof record.content, 'string')
-      }
-    })
-
-    const toolRecords = lines.filter((r) => r.role === 'tool')
-    assert.equal(toolRecords.length, 2)
-    assert.equal(toolRecords[0]?.result, 'result:first')
-    assert.equal(toolRecords[1]?.result, 'result:second')
-
-    const history = JSON.parse((await readFile(historyFile, 'utf8')).trim()) as {
-      usage: { totalTokens: number }
-      toolCalls: number
-    }
-    assert.equal(history.usage.totalTokens, 370)
-    assert.equal(history.toolCalls, 2)
   } finally {
     await ctx.fiber.dispose()
     await rm(workdir, { recursive: true, force: true })
@@ -501,7 +252,7 @@ test('focusContent extracts relevant context windows around keywords', () => {
 })
 
 test('LocalAttachmentStore honors custom normalization policy', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'bench-norm-'))
+  const root = await mkdtemp(join(tmpdir(), 'research-norm-'))
   const ctx = new Context()
   try {
     await ctx.plugin(LocalAttachmentStore, {
@@ -889,18 +640,6 @@ test('WebFetchService fails over to backup backends when an explicit provider re
   } finally {
     await ctx.fiber.dispose()
   }
-})
-
-test('makeScrubber redacts the temporary model key and proxy credentials', () => {
-  const scrub = makeScrubber('secret-key-123', {
-    HTTPS_PROXY: 'http://runner:proxy-token-456@127.0.0.1:44405',
-  })
-  const text = 'Bearer secret-key-123 via runner:proxy-token-456 and https://x/a.png?ticket=abc'
-  const out = scrub(text)
-  assert.ok(!out.includes('secret-key-123'))
-  assert.ok(!out.includes('proxy-token-456'))
-  assert.ok(!out.includes('ticket=abc'))
-  assert.ok(out.includes('[redacted]'))
 })
 
 test('FallbackFetchBackend honors custom minCompleteChars and stops early after 2 consecutive 403s', async () => {
@@ -1561,16 +1300,6 @@ test('web_fetch cleanContent strips footnote/edit/anchor noise and wiki internal
   } finally {
     await ctx.fiber.dispose()
   }
-})
-
-test('parseCli preserves bench prompts starting with dashes or flags verbatim', () => {
-  const dash = parseCli(['--baseurl', 'https://m.example', '--key', 'k', 'prompt', '- item 1\n--help'])
-  assert.equal(dash.bench?.prompt, '- item 1\n--help')
-  assert.equal(dash.help, false)
-
-  const flagOnly = parseCli(['--baseurl', 'https://m.example', '--key', 'k', 'prompt', '--help'])
-  assert.equal(flagOnly.bench?.prompt, '--help')
-  assert.equal(flagOnly.help, false)
 })
 
 test('web_fetch cleanContent preserves [[PDF]]/[[arXiv]] links, parenthesized Wiki URLs, images, and SPA #/ routes', async () => {

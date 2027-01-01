@@ -10,7 +10,7 @@ import type { ImageAttachmentRef } from '../core/llm/index.ts'
 
 const attachedImages = new Map<number, ImageAttachmentRef>()
 
-/** Register 1-based attached images for the active bench/CLI turn so `read_image("附件 1")` resolves directly. */
+/** Register 1-based attached images for the active CLI turn so `read_image("附件 1")` resolves directly. */
 export function registerAttachedImages(images: readonly ImageAttachmentRef[]): () => void {
   attachedImages.clear()
   images.forEach((ref, i) => attachedImages.set(i + 1, ref))

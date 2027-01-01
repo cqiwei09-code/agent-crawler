@@ -8,7 +8,10 @@
  */
 
 import type { TokenUsage } from '../core/llm/index.ts'
-import { scrubSignedUrls } from './bench-attachments.ts'
+/** Remove signed `?ticket=...` query URLs before writing reports. */
+function scrubSignedUrls(text: string): string {
+  return text.replace(/https?:\/\/[^\s)\]"']*?[?&]ticket=[^\s)\]"']+/gi, '[attachment]')
+}
 
 /** One successfully fetched public source. */
 export interface RecordedSource {

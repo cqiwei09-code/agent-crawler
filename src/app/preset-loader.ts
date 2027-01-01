@@ -31,9 +31,6 @@ function presetSourcePath(relative: string): string {
   return resolve(HOST_APP_DIR, '../..', relative)
 }
 
-/** Preset used by Harness Bench mode; it belongs to the app, not core. */
-export const BENCH_PRESET_FILE = presetSourcePath('src/app/presets/bench.yml')
-
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

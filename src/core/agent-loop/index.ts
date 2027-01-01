@@ -39,7 +39,7 @@ export interface AskOptions extends RunOptions {
   images?: readonly ImageAttachmentRef[]
 }
 
-/** Per-run hooks; used by the CLI and bench runner to show or trace progress. */
+/** Per-run hooks; used by the CLI and TUI to show or trace progress. */
 export interface RunOptions {
   signal?: AbortSignal
   onToolCall?: (name: string, argumentsJson: string, callId: string) => void

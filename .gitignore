@@ -11,5 +11,4 @@ coverage/
 *.log
 .agent-crawler/
 
-timing.json
-trace.jsonl
+bench-trace/
